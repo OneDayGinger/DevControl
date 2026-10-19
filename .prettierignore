@@ -1,0 +1,10 @@
+dist
+dist-check
+data
+node_modules
+package-lock.json
+tests/fixtures/*.jsonl
+.next
+test-results
+playwright-report
+apps/dashboard/next-env.d.ts

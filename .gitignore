@@ -1,0 +1,20 @@
+node_modules/
+dist/
+dist-check/
+coverage/
+data/*
+!data/.gitkeep
+.env
+*.log
+apps/dashboard/.next/
+apps/dashboard/*.tsbuildinfo
+test-results/
+playwright-report/
+e2e/.state.json
+.env.*
+!.env.example
+*.key.bak
+*openai*key*
+
+# Phase 5 local backups (may contain task/log text; never commit)
+backups/

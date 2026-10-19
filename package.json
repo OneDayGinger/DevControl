@@ -1,0 +1,57 @@
+{
+  "name": "devcontrol",
+  "version": "1.0.0-rc.1",
+  "description": "Markdown task specs -> Claude Code runs, with structured event logging and human stop control",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "workspaces": [
+    "apps/*"
+  ],
+  "bin": {
+    "devcontrol": "dist/cli/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p apps/dashboard/tsconfig.json --noEmit && tsc -p e2e/tsconfig.json",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "test:ui": "npm run dashboard:build && playwright test",
+    "devcontrol": "tsx src/cli/index.ts",
+    "daemon": "tsx src/daemon/main.ts",
+    "dashboard:dev": "npm run dev --workspace apps/dashboard",
+    "dashboard:build": "npm run build --workspace apps/dashboard",
+    "dashboard:start": "npm run start --workspace apps/dashboard",
+    "test:gpt:live": "tsx src/cli/index.ts supervisor live-test",
+    "compat:manifest": "tsx scripts/compat-manifest.ts",
+    "test:soak": "vitest run tests/integration/phase5-chaos.test.ts -t \"P5-E2E-38\"",
+    "smoke:claude": "tsx scripts/claude-smoke.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "commander": "^15.0.0",
+    "openai": "^7.36.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.64.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.20.5",
+    "eslint": "^10.13.0",
+    "globals": "^17.13.0",
+    "prettier": "^3.9.10",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vitest": "^5.0.5"
+  }
+}

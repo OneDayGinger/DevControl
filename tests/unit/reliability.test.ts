@@ -96,6 +96,12 @@ describe('resource limits can only be tightened', () => {
       'host',
     );
   });
+  it('the home is canonicalised to a long path (Windows 8.3 short names break Claude permissions)', () => {
+    const d = tmp();
+    const home = loadConfig({ DEVCONTROL_HOME: d }, d).home;
+    expect(home).toBe(fs.realpathSync.native(d));
+    expect(home).not.toMatch(/~\d/);
+  });
   it('an unknown free-disk value fails closed', () => {
     const g = new ResourceGuard(loadConfig({}, tmp()), () => undefined);
     expect(g.preflight().violations[0]?.code).toBe('DISK_LOW');

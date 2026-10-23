@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppConfig, ProjectConfig } from '../config/schema.js';
+import { type AppConfig, canonicalPath, type ProjectConfig } from '../config/schema.js';
 import type { NewRunEvent, RunEventType } from '../domain/event.js';
 import {
   isTerminalRunStatus,
@@ -494,7 +494,7 @@ export class ExecutionService {
       const decoder = new JsonLineDecoder();
       const child = await this.deps.adapter.start({
         boundary: { transformEnv: prepared.transformEnv, launch: prepared.launch },
-        cwd: prepared.cwd,
+        cwd: canonicalPath(prepared.cwd),
         prompt: buildPrompt({
           task,
           specContent: run.taskSpecContent,

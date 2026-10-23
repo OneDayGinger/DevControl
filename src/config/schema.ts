@@ -93,6 +93,15 @@ export type AppConfig = {
 
 export const DEFAULT_PORT = 47821;
 
+/** Real, long-form path when it exists (expands Windows 8.3 short names); otherwise unchanged. */
+export function canonicalPath(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
 /** Minimal KEY=VALUE reader for `<home>/.env` (comments, quotes); never throws. */
 function readHomeDotEnv(home: string): Record<string, string> {
   try {
@@ -135,7 +144,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     throw new ConfigError(`Invalid environment configuration:\n${formatZodIssues(parsed.error)}`);
   }
   const e = parsed.data;
-  const home = path.resolve(cwd, e.DEVCONTROL_HOME ?? '.');
+  // Canonical long path: Windows 8.3 short names (e.g. C:\Users\ABCDEF~1) make Claude Code's
+  // permission checks reject every file operation inside the worktree.
+  const home = canonicalPath(path.resolve(cwd, e.DEVCONTROL_HOME ?? '.'));
   const dataDir = path.join(home, 'data');
   return {
     home,

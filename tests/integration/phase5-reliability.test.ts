@@ -317,7 +317,11 @@ describe('P5-04 process and resource guard', () => {
     await importMarked(c.h, 'T1', { directives: ['hang'] });
     const res = await c.api('POST', '/runs', { task: 'T1', timeoutSeconds: 1 });
     const runId = res.body.run.id as string;
-    await waitFor(() => (ctx().d.store.runs.require(runId).status === 'RUNNING' ? true : undefined));
+    // Under load the 1 s timeout may fire before RUNNING; either way the race must end exactly once.
+    await waitFor(
+      () => (['CREATED', 'STARTING'].includes(ctx().d.store.runs.require(runId).status) ? undefined : true),
+      30_000,
+    );
     await sleep(Math.max(0, Date.parse(c.d.store.runs.require(runId).createdAt) + 1000 - Date.now()));
     await Promise.all([c.api('POST', `/runs/${runId}/stop`), c.api('POST', `/runs/${runId}/stop`)]);
     const final = await c.d.service.waitForRun(runId);

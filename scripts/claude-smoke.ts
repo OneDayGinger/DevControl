@@ -25,7 +25,7 @@ if (process.env.DEVCONTROL_CLAUDE_SMOKE !== 'YES' || !process.argv.includes('--c
 }
 
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
-const base = fs.mkdtempSync(path.join(os.tmpdir(), 'devcontrol-claude-smoke-'));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'devcontrol-claude-smoke-')));
 const home = path.join(base, 'home');
 const repo = path.join(base, 'repo');
 fs.mkdirSync(repo, { recursive: true });

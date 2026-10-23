@@ -15,6 +15,9 @@ e2e/.state.json
 !.env.example
 *.key.bak
 *openai*key*
+.next/
+
+backups/
 
 # Phase 5 local backups (may contain task/log text; never commit)
 backups/

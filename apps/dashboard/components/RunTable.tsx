@@ -6,6 +6,20 @@ import { formatDuration, formatTime } from '@/lib/labels';
 
 const isWithIssues = (r: RunDTO | RunWithIssuesDTO): r is RunWithIssuesDTO => 'issues' in r;
 
+/** Counts stay visible and unaltered; only the tone escalates with severity, so a clean run never reads as a failure. */
+function IssuesCell({ r }: { r: RunDTO | RunWithIssuesDTO }) {
+  if (!isWithIssues(r)) return <span className="small">{r.errorCode ?? '-'}</span>;
+  const parts = [
+    r.issues.warnings ? `경고 ${r.issues.warnings}` : '',
+    r.issues.toolErrors ? `도구 오류 ${r.issues.toolErrors}` : '',
+    r.issues.protectionViolations ? `보호 위반 ${r.issues.protectionViolations}` : '',
+    r.errorCode ? r.errorCode : '',
+  ].filter(Boolean);
+  if (!parts.length) return <span className="small muted">-</span>;
+  const tone = r.issues.protectionViolations ? 'bad' : r.issues.toolErrors ? 'warn' : 'neutral';
+  return <span className={`small tone-${tone}`}>{parts.join(' · ')}</span>;
+}
+
 export function RunTable({
   runs,
   showTask = true,
@@ -51,17 +65,8 @@ export function RunTable({
             <td>{formatTime(r.startedAt ?? r.createdAt)}</td>
             <td>{formatDuration(r.startedAt ?? r.createdAt, r.endedAt)}</td>
             <td>{r.exitCode ?? '-'}</td>
-            <td className="small">
-              {isWithIssues(r)
-                ? [
-                    r.issues.warnings ? `경고 ${r.issues.warnings}` : '',
-                    r.issues.toolErrors ? `도구 오류 ${r.issues.toolErrors}` : '',
-                    r.issues.protectionViolations ? `보호 위반` : '',
-                    r.errorCode ? r.errorCode : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || '-'
-                : (r.errorCode ?? '-')}
+            <td>
+              <IssuesCell r={r} />
             </td>
           </tr>
         ))}

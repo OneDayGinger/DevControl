@@ -2,12 +2,13 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import type { RunDetailDTO } from '@core/api/contracts';
+import type { ChecksDTO, RunDetailDTO } from '@core/api/contracts';
+import { CHECK_LABEL, CHECK_TONE } from '@/components/supervisor/labels';
 import { EventHistory } from '@/components/EventHistory';
 import { FileList } from '@/components/FileList';
 import { useCsrf } from '@/components/session';
 import { Timeline } from '@/components/Timeline';
-import { LongText, RunBadge, Status } from '@/components/ui';
+import { Badge, LongText, RunBadge, Status, TaskBadge } from '@/components/ui';
 import { apiPost, useApi } from '@/lib/client/api';
 import { useRunStream } from '@/lib/client/useRunStream';
 import { currentActivity } from '@/lib/events';
@@ -20,6 +21,9 @@ const CONNECTION_LABEL = {
   offline: '연결 끊김 — 재시도 중',
   ended: '스트림 종료 (Run 종료)',
 } as const;
+
+const TERMINAL_WITH_PROBLEM = new Set(['FAILED', 'CANCELLED', 'TIMED_OUT', 'INTERRUPTED']);
+const CHECK_SEVERITY_ORDER = ['FAIL', 'UNKNOWN', 'NOT_RUN', 'PASS'] as const;
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now());
@@ -47,11 +51,24 @@ export default function RunPage() {
 
   const run = data?.run;
   const active = run ? ACTIVE_RUN.has(run.status) : false;
+  // "기계적 검증" stage: same endpoint the review screen uses, read-only here too.
+  const checks = useApi<ChecksDTO>(run ? `runs/${encodeURIComponent(run.id)}/checks` : null, 5000);
   const now = useNow(active);
   const activity = currentActivity(timeline.tools);
 
   if (!run) return <Status loading={!error} error={error} />;
   const stopping = run.status === 'STOPPING' || stopState.busy;
+
+  const checksList = checks.data?.checks ?? [];
+  const worstCheck = checksList.length
+    ? CHECK_SEVERITY_ORDER.find((s) => checksList.some((c) => c.status === s)) ?? 'PASS'
+    : undefined;
+
+  const issues = data.issues;
+  const hasDiagnostics = Boolean(
+    issues && (issues.warnings || issues.toolErrors || issues.stderrLines || issues.droppedEvents),
+  );
+  const openDiagnostics = Boolean(issues?.protectionViolations) || TERMINAL_WITH_PROBLEM.has(run.status);
 
   return (
     <>
@@ -63,28 +80,72 @@ export default function RunPage() {
         / Run
       </p>
       <Status error={error} stale />
-      <div className="row between">
-        <h1 className="mono">{run.id}</h1>
-        <span data-testid="run-status">
-          <RunBadge status={run.status} />
+
+      <div className="run-hero">
+        <div>
+          <h1>{data.task?.title ?? run.taskId}</h1>
+          <div className="sub mono">
+            {run.projectId}/{run.taskId} · Run {run.id.slice(0, 8)} · 시도 {run.attempt} · 제한{' '}
+            {run.timeoutSeconds}초
+          </div>
+        </div>
+        <div className="run-hero-actions">
+          <span data-testid="run-status">
+            <RunBadge status={run.status} />
+          </span>
+          <span className="small muted">경과 {formatDuration(run.startedAt ?? run.createdAt, run.endedAt, now)}</span>
+          <Link className="btn btn-primary" href={`/runs/${run.id}/review`} data-testid="review-link">
+            결과 검토
+          </Link>
+        </div>
+      </div>
+
+      <div className="stages" data-testid="run-stages">
+        <span className="stage">
+          <span className="stage-label">Claude 실행</span>
+          <Badge tone={RUN_LABEL[run.status].tone} title={RUN_LABEL[run.status].hint}>
+            {RUN_LABEL[run.status].text}
+          </Badge>
+        </span>
+        <span className="stage">
+          <span className="stage-label">기계적 검증</span>
+          {worstCheck ? (
+            <Badge tone={CHECK_TONE[worstCheck] ?? 'neutral'}>{CHECK_LABEL[worstCheck]}</Badge>
+          ) : (
+            <Badge tone="neutral" title="아직 수집된 검증 결과가 없습니다">
+              미확인
+            </Badge>
+          )}
+        </span>
+        <span className="stage">
+          <span className="stage-label">사람 검토</span>
+          {data.task ? (
+            <TaskBadge status={data.task.status} />
+          ) : (
+            <Badge tone="neutral" title="Task 정보를 불러오지 못했습니다">
+              미확인
+            </Badge>
+          )}
+        </span>
+        <span className="stage">
+          <span className="stage-label">Git main 반영</span>
+          <Badge tone="neutral" title="대시보드는 main 반영 여부를 추적하지 않습니다 — 저장소에서 직접 확인하세요">
+            별도 확인 필요
+          </Badge>
         </span>
       </div>
-      <p className="muted small">{RUN_LABEL[run.status].hint}</p>
+
+      {run.errorCode || run.errorMessage ? (
+        <div className="notice notice-bad" data-testid="run-error">
+          [{run.errorCode}] <LongText text={run.errorMessage ?? ''} />
+        </div>
+      ) : null}
 
       <section className="cards">
         <div className="card">
           <div className="card-label">작업 목표</div>
           <div className="small">
             <LongText text={data.task?.objective ?? '-'} limit={240} />
-          </div>
-        </div>
-        <div className="card">
-          <div className="card-label">경과 시간</div>
-          <div className="card-value small-value">
-            {formatDuration(run.startedAt ?? run.createdAt, run.endedAt, now)}
-          </div>
-          <div className="muted small">
-            시도 {run.attempt} · 제한 {run.timeoutSeconds}초
           </div>
         </div>
         <div className="card" data-testid="current-activity">
@@ -94,13 +155,13 @@ export default function RunPage() {
           ) : activity.kind === 'running-tool' ? (
             <div>
               <b>{activity.tool.name}</b> 실행 중 (결과 미수신)
-              <div className="small mono">{activity.tool.summary}</div>
+              <div className="small mono pre-wrap">{activity.tool.summary}</div>
             </div>
           ) : (
             <div>
               마지막 동작: <b>{activity.tool.name}</b>{' '}
               {activity.tool.finished?.isError ? '— 도구가 오류를 보고함' : '— 도구 결과 수신'}
-              <div className="small mono">{activity.tool.summary}</div>
+              <div className="small mono pre-wrap">{activity.tool.summary}</div>
             </div>
           )}
         </div>
@@ -140,26 +201,34 @@ export default function RunPage() {
         >
           {stopping ? '중지 중…' : 'Run 중지'}
         </button>
-        <Link className="btn" href={`/runs/${run.id}/review`} data-testid="review-link">
-          결과 검토
-        </Link>
         {stopState.error ? <span className="notice notice-bad">{stopState.error}</span> : null}
         {stopState.message === 'already-finished' ? (
           <span className="muted">이미 종료된 Run입니다</span>
         ) : null}
       </section>
 
-      {data.issues && (data.issues.warnings || data.issues.toolErrors || data.issues.stderrLines) ? (
-        <div className="notice notice-warn" data-testid="run-issues">
-          경고 {data.issues.warnings} · 도구 오류 {data.issues.toolErrors} · stderr {data.issues.stderrLines}
-          줄{data.issues.protectionViolations ? ' · 보호 규칙 위반!' : ''}
-          {data.issues.droppedEvents ? ' · 일부 이벤트 저장 실패' : ''}
-        </div>
-      ) : null}
-      {run.errorCode || run.errorMessage ? (
-        <div className="notice notice-bad" data-testid="run-error">
-          [{run.errorCode}] <LongText text={run.errorMessage ?? ''} />
-        </div>
+      {hasDiagnostics ? (
+        <details className="diagnostics" data-testid="run-issues" open={openDiagnostics}>
+          <summary>
+            진단 — 경고 {issues!.warnings} · 도구 오류 {issues!.toolErrors} · stderr {issues!.stderrLines}줄
+            {issues!.protectionViolations ? ' · 보호 규칙 위반!' : ''}
+          </summary>
+          <div className="diagnostics-body">
+            {issues!.protectionViolations ? (
+              <p className="notice notice-bad">
+                보호 규칙 위반 {issues!.protectionViolations}건이 감지되었습니다. 결과 검토에서 상세를
+                확인하세요.
+              </p>
+            ) : null}
+            {issues!.droppedEvents ? (
+              <p className="notice notice-warn">일부 이벤트 저장 실패 ({issues!.droppedEvents}개)</p>
+            ) : null}
+            <p className="muted small">
+              경고 {issues!.warnings}건 · 도구 오류 {issues!.toolErrors}건 · stderr {issues!.stderrLines}줄.
+              이 숫자는 실행이 끝났다는 사실과는 별개이며, Task 승인 전 결과 검토에서 근거를 확인하세요.
+            </p>
+          </div>
+        </details>
       ) : null}
 
       {!active ? (

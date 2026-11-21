@@ -16,6 +16,11 @@ function Overview() {
     `summary${project ? `?project=${encodeURIComponent(project)}` : ''}`,
     3000,
   );
+  // "Needs attention" groups everything a human should look at; the breakdown underneath keeps
+  // the exact counts visible instead of folding them into one opaque number.
+  const attentionCount = data
+    ? data.tasks.byStatus.BLOCKED + data.issues.runsWithFailure + data.issues.protectionViolations
+    : 0;
 
   return (
     <>
@@ -50,7 +55,7 @@ function Overview() {
           ) : null}
           <section className="cards" data-testid="summary-cards">
             <div className="card">
-              <div className="card-label">전체 진행도 (승인 완료 / 전체 Task)</div>
+              <div className="card-label">승인 완료 / 전체</div>
               <div className="card-value" data-testid="progress">
                 {data.progress.completed} / {data.progress.total}
               </div>
@@ -63,26 +68,26 @@ function Overview() {
               </div>
             </div>
             <div className="card">
-              <div className="card-label">{TASK_LABEL.BLOCKED.text}</div>
-              <div className="card-value">{data.tasks.byStatus.BLOCKED}</div>
-            </div>
-            <div className="card">
               <div className="card-label">활성 Run</div>
               <div className="card-value" data-testid="active-runs">
                 {data.activeRuns.length}
               </div>
             </div>
             <div className="card">
-              <div className="card-label">문제 ({data.issues.scope})</div>
-              <div className="card-value small-value" data-testid="issues">
-                실패·시간초과·중단 {data.issues.runsWithFailure} · 경고 {data.issues.warningEvents}
+              <div className="card-label">주의 필요</div>
+              <div
+                className={`card-value ${attentionCount > 0 ? 'tone-bad' : ''}`}
+                data-testid="issues"
+                title={`범위: ${data.issues.scope}`}
+              >
+                {attentionCount}
+              </div>
+              <div className="muted small">
+                보류 {data.tasks.byStatus.BLOCKED} · 실패·시간초과·중단 {data.issues.runsWithFailure}
                 {data.issues.protectionViolations ? ` · 보호 위반 ${data.issues.protectionViolations}` : ''}
+                {data.issues.warningEvents ? ` · 경고 ${data.issues.warningEvents}` : ''}
                 {data.issues.droppedEvents ? ` · 이벤트 유실 ${data.issues.droppedEvents}` : ''}
               </div>
-            </div>
-            <div className="card">
-              <div className="card-label">마지막 이벤트</div>
-              <div className="card-value small-value">{formatTime(data.lastEventAt)}</div>
             </div>
           </section>
 
@@ -107,7 +112,10 @@ function Overview() {
             </>
           ) : null}
 
-          <h2>최근 Run</h2>
+          <h2 className="row between">
+            <span>최근 Run</span>
+            <span className="muted small">마지막 이벤트 {formatTime(data.lastEventAt)}</span>
+          </h2>
           {data.recentRuns.length ? (
             <RunTable runs={data.recentRuns} />
           ) : (

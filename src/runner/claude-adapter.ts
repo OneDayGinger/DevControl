@@ -23,6 +23,8 @@ export type ClaudeRunOptions = {
   allowedTools: string[];
   disallowedTools: string[];
   maxTurns?: number;
+  /** DC-V2-02: absolute path to a Claude Code `--settings` file (additive; never replaces user/project settings). */
+  settingsFile?: string;
   /** Extra variables (names AND values) for the child. Only names are ever logged. */
   extraEnv: Record<string, string>;
   /** Names of parent-environment variables to pass through in addition to the base allow-list. */
@@ -93,13 +95,19 @@ export function buildChildEnv(
 }
 
 export function buildClaudeArgs(
-  o: Pick<ClaudeRunOptions, 'model' | 'permissionMode' | 'allowedTools' | 'disallowedTools' | 'maxTurns'>,
+  o: Pick<
+    ClaudeRunOptions,
+    'model' | 'permissionMode' | 'allowedTools' | 'disallowedTools' | 'maxTurns' | 'settingsFile'
+  >,
 ): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', o.permissionMode];
   if (o.model) args.push('--model', o.model);
   if (o.maxTurns) args.push('--max-turns', String(o.maxTurns));
   if (o.allowedTools.length) args.push('--allowedTools', ...o.allowedTools);
   if (o.disallowedTools.length) args.push('--disallowedTools', ...o.disallowedTools);
+  // DC-V2-02: additional settings (the PreToolUse guard hook), loaded on top of user/project
+  // settings — this never replaces --allowedTools/--disallowedTools above or existing hooks.
+  if (o.settingsFile) args.push('--settings', o.settingsFile);
   return args;
 }
 

@@ -35,6 +35,14 @@ import type { ClaudeAdapter, ClaudeExit, ClaudeProcess } from '../runner/claude-
 import { protectedPathRules } from '../runner/claude-adapter.js';
 import { type ProcessTreeKiller, stopProcessTree } from '../runner/process-manager.js';
 import { buildPermissionGuidance, computeRunPreflight } from '../runner/preflight.js';
+import {
+  buildGuardPolicy,
+  DenialAuditWatcher,
+  DENIAL_WINDOW_MS,
+  type PreparedGuard,
+  REPEATED_DENIAL_LIMIT,
+  setupPreToolUseGuard,
+} from '../runner/pretool-guard.js';
 import { buildPrompt } from '../runner/prompt.js';
 import { ClaudeStreamTranslator, JsonLineDecoder } from '../runner/stream-parser.js';
 import type { Store } from '../storage/store.js';
@@ -100,6 +108,10 @@ type ActiveRun = {
   resourceTimer?: NodeJS.Timeout;
   resourceViolation?: ResourceViolation;
   cleanup?: () => Promise<void>;
+  /** DC-V2-02 */
+  guardTimer?: NodeJS.Timeout;
+  guardActivationSeen?: boolean;
+  policyViolation?: { intent: string };
 };
 
 /**
@@ -194,6 +206,7 @@ export class ExecutionService {
       .finally(async () => {
         if (handle.timeoutTimer) clearTimeout(handle.timeoutTimer);
         if (handle.resourceTimer) clearInterval(handle.resourceTimer);
+        if (handle.guardTimer) clearInterval(handle.guardTimer);
         await handle.cleanup?.().catch(() => undefined);
         this.active.delete(runId);
         resolveDone();
@@ -337,6 +350,52 @@ export class ExecutionService {
     }
     void this.requestStop(handle.runId, 'RESOURCE').catch((err: unknown) =>
       this.log.error('resource stop failed', { runId: handle.runId, error: String(err) }),
+    );
+  }
+
+  /**
+   * DC-V2-02: consumes newly-written denial audit lines, turns each into a typed
+   * PERMISSION_DENIAL event, and stops the run after REPEATED_DENIAL_LIMIT denials
+   * of the same intent inside a bounded time window (not accumulated forever).
+   */
+  private pollGuardDenials(handle: ActiveRun, watcher: DenialAuditWatcher, activationMarker: string): void {
+    if (!handle.guardActivationSeen && fs.existsSync(activationMarker)) {
+      handle.guardActivationSeen = true;
+      this.appendEvent(handle, {
+        type: 'CLAUDE_SYSTEM',
+        payload: { subtype: 'pretool_guard', status: 'VERIFIED_ACTIVE' },
+      });
+    }
+    for (const { record, countForIntent } of watcher.poll()) {
+      this.appendEvent(handle, {
+        type: 'PERMISSION_DENIAL',
+        payload: {
+          intent: record.intent,
+          reason: record.reason,
+          alternative: record.alternative,
+          fingerprint: record.fingerprint,
+          countForIntent,
+          limit: REPEATED_DENIAL_LIMIT,
+          windowSeconds: DENIAL_WINDOW_MS / 1000,
+        },
+      });
+      if (countForIntent >= REPEATED_DENIAL_LIMIT) this.flagPolicyViolation(handle, record.intent);
+    }
+  }
+
+  /** A same-intent denial limit was hit: audit it once and stop the run (no retry). */
+  private flagPolicyViolation(handle: ActiveRun, intent: string): void {
+    if (handle.policyViolation) return;
+    handle.policyViolation = { intent };
+    this.appendEvent(handle, {
+      type: 'SYSTEM_WARNING',
+      payload: {
+        code: 'POLICY_DENIAL_LIMIT',
+        message: `Run stopped after ${REPEATED_DENIAL_LIMIT} denied commands sharing intent "${intent}" within ${DENIAL_WINDOW_MS / 1000}s; see PERMISSION_DENIAL events for alternatives. No automatic retry.`,
+      },
+    });
+    void this.requestStop(handle.runId, 'POLICY').catch((err: unknown) =>
+      this.log.error('policy stop failed', { runId: handle.runId, error: String(err) }),
     );
   }
 
@@ -490,6 +549,32 @@ export class ExecutionService {
         );
       }
 
+      // ---- PreToolUse execution guard (DC-V2-02): deny a small set of representative,
+      // confidently out-of-policy commands (npm test, npx vitest/tsc, curl/wget, git push/reset
+      // --hard, and their shell composites) before Claude spends a turn on them. Narrows only:
+      // the hook can never return "allow", so a setup failure here must never block the run —
+      // it is recorded as a WARN and the run proceeds exactly as it did before DC-V2-02. ----
+      let guard: PreparedGuard | undefined;
+      try {
+        guard = setupPreToolUseGuard({
+          dataDir: this.deps.config.dataDir,
+          runId,
+          policy: buildGuardPolicy(project, workspacePath),
+        });
+        this.appendEvent(handle, {
+          type: 'CLAUDE_SYSTEM',
+          payload: { subtype: 'pretool_guard', status: 'SETUP_COMPLETE', denialLimit: REPEATED_DENIAL_LIMIT },
+        });
+      } catch (err) {
+        this.appendEvent(handle, {
+          type: 'SYSTEM_WARNING',
+          payload: {
+            code: 'GUARD_UNAVAILABLE',
+            message: `PreToolUse guard could not be set up for this run; continuing without it (no behavior change from before DC-V2-02): ${String((err as Error)?.message ?? err)}`,
+          },
+        });
+      }
+
       // ---- Execution boundary (Phase 5): host-restricted or verified isolated ----
       const boundary = this.deps.boundary ?? new HostRestrictedBoundary();
       const iso = this.deps.isolation?.() ?? (await boundary.status());
@@ -503,7 +588,10 @@ export class ExecutionService {
         maxImportBytes: this.deps.config.resources.maxWorkspaceMb * 1024 * 1024,
         maxChildProcesses: this.deps.config.resources.maxChildProcesses,
       });
-      handle.cleanup = prepared.cleanup;
+      handle.cleanup = async () => {
+        await prepared?.cleanup().catch(() => undefined);
+        await guard?.cleanup().catch(() => undefined);
+      };
       this.store.operations.attest({
         runId,
         profile: boundary.profile,
@@ -548,15 +636,22 @@ export class ExecutionService {
         disallowedTools: [...project.claude.disallowedTools, ...protectedPathRules(project.protectedPaths)],
         maxTurns: lowerOf(req.maxTurns, task.limits.maxTurns ?? project.claude.maxTurns),
         passEnv: project.claude.passEnv,
+        settingsFile: guard?.settingsFile,
         extraEnv: {
           DEVCONTROL_RUN_ID: runId,
           DEVCONTROL_TASK_ID: task.id,
           DEVCONTROL_PROJECT_ID: project.id,
+          ...(guard ? { DEVCONTROL_GUARD_DIR: guard.dir } : {}),
         },
       });
       handle.process = child;
       void this.recordProcess(runId, child.pid);
       this.startResourceSampling(handle, prepared.cwd, child.pid);
+      const denialWatcher = guard ? new DenialAuditWatcher(guard.denialsFile) : undefined;
+      if (denialWatcher) {
+        handle.guardTimer = setInterval(() => this.pollGuardDenials(handle, denialWatcher, guard!.activationMarker), 250);
+        handle.guardTimer.unref();
+      }
       await hit(this.deps.failpoints, 'run.after-spawn', { runId, pid: child.pid });
 
       const runStarted: NewRunEvent = {
@@ -610,6 +705,17 @@ export class ExecutionService {
       const exit = await child.exited;
       if (handle.timeoutTimer) clearTimeout(handle.timeoutTimer);
       if (handle.stopping) await handle.stopping;
+      // The hook runs synchronously inside the (now-exited) Claude process, so every denial it
+      // could have written is already on disk; this final poll is deterministic, not racy.
+      if (denialWatcher) {
+        this.pollGuardDenials(handle, denialWatcher, guard!.activationMarker);
+        if (!handle.guardActivationSeen) {
+          this.appendEvent(handle, {
+            type: 'CLAUDE_SYSTEM',
+            payload: { subtype: 'pretool_guard', status: 'NOT_OBSERVED' },
+          });
+        }
+      }
 
       const tailEvents = decoder.end().flatMap((r) => translator.translate(r));
       this.recordSession(handle, translator);
@@ -773,7 +879,12 @@ export class ExecutionService {
               ? 'RUN_FAILED'
               : 'RUN_INTERRUPTED';
       const message = this.stopMessage(handle);
-      const errorCode = handle.stopReason === 'RESOURCE' ? 'RESOURCE_LIMIT' : `STOPPED_${handle.stopReason}`;
+      const errorCode =
+        handle.stopReason === 'RESOURCE'
+          ? 'RESOURCE_LIMIT'
+          : handle.stopReason === 'POLICY'
+            ? 'POLICY_DENIAL_LIMIT'
+            : `STOPPED_${handle.stopReason}`;
       this.finalize(
         handle,
         status,
@@ -846,7 +957,11 @@ export class ExecutionService {
     this.finalize(
       handle,
       status,
-      { errorCode: reason === 'RESOURCE' ? 'RESOURCE_LIMIT' : `STOPPED_${reason}`, errorMessage: message },
+      {
+        errorCode:
+          reason === 'RESOURCE' ? 'RESOURCE_LIMIT' : reason === 'POLICY' ? 'POLICY_DENIAL_LIMIT' : `STOPPED_${reason}`,
+        errorMessage: message,
+      },
       {
         type,
         payload: { reason, message, beforeLaunch: true },
@@ -862,6 +977,8 @@ export class ExecutionService {
         return 'Interrupted by daemon shutdown';
       case 'RESOURCE':
         return `Stopped by a resource limit: ${handle.resourceViolation?.detail ?? 'limit exceeded'} (no automatic retry)`;
+      case 'POLICY':
+        return `Stopped after ${REPEATED_DENIAL_LIMIT} denied commands sharing intent "${handle.policyViolation?.intent ?? 'unknown'}" within ${DENIAL_WINDOW_MS / 1000}s (no automatic retry)`;
       default:
         return 'Stopped by user request';
     }

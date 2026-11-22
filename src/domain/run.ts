@@ -43,7 +43,7 @@ export const isActiveRunStatus = (s: RunStatus) => ACTIVE_RUN_STATUSES.includes(
 export const isTerminalRunStatus = (s: RunStatus) => runStateMachine.isTerminal(s);
 
 /** Why a run is being stopped. Determines its terminal status. */
-export type StopReason = 'USER' | 'TIMEOUT' | 'SHUTDOWN' | 'RESOURCE';
+export type StopReason = 'USER' | 'TIMEOUT' | 'SHUTDOWN' | 'RESOURCE' | 'POLICY';
 export const terminalStatusForStop: Record<StopReason, RunStatus> = {
   USER: 'CANCELLED',
   TIMEOUT: 'TIMED_OUT',
@@ -51,10 +51,13 @@ export const terminalStatusForStop: Record<StopReason, RunStatus> = {
   // Phase 5: a resource limit ends the run as FAILED (errorCode RESOURCE_LIMIT); the DB
   // stop_reason column keeps its Phase 1 values, so RESOURCE is stored as NULL there.
   RESOURCE: 'FAILED',
+  // DC-V2-02: repeated same-intent denied commands (see runner/pretool-guard.ts); same column
+  // treatment as RESOURCE — FAILED with a dedicated errorCode, no v1 stop_reason column value.
+  POLICY: 'FAILED',
 };
-/** stop_reason as stored (v1 schema): RESOURCE has no column value. */
+/** stop_reason as stored (v1 schema): RESOURCE/POLICY have no column value. */
 export const storedStopReason = (r: StopReason): 'USER' | 'TIMEOUT' | 'SHUTDOWN' | undefined =>
-  r === 'RESOURCE' ? undefined : r;
+  r === 'RESOURCE' || r === 'POLICY' ? undefined : r;
 
 export type Run = {
   id: string;

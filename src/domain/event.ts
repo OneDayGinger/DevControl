@@ -23,6 +23,8 @@ export const RUN_EVENT_TYPES = [
   'FILE_CHANGED',
   // Diagnostics
   'SYSTEM_WARNING',
+  // DC-V2-02: a Bash command denied before execution by the scoped PreToolUse guard.
+  'PERMISSION_DENIAL',
 ] as const;
 
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];

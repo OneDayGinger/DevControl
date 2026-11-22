@@ -15,7 +15,7 @@ import { importTasks, syncProjects } from '../../src/services/project-service.js
 import { Store } from '../../src/storage/store.js';
 import { ConflictError, DevControlError } from '../../src/util/errors.js';
 import { silentLogger } from '../../src/util/logger.js';
-import { FAKE_CLAUDE, makeHome, type TestHome, waitFor } from '../helpers.js';
+import { FAKE_CLAUDE, gitIn, makeHome, type TestHome, waitFor } from '../helpers.js';
 
 let h: TestHome;
 let store: Store | undefined;
@@ -243,13 +243,13 @@ describe('ExecutionService lifecycle', () => {
       .map((e) => (e.payload as { text: string }).text);
     expect(texts.filter((t) => t === 'before')).toHaveLength(1); // duplicate dropped
     expect(texts).toContain('분할된 UTF-8 메시지 — 한글과 emoji 🚀 테스트');
-    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-01 preflight and the
-    // Phase 5 boundary attestation; no per-tick events)
+    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-01 preflight, the
+    // DC-V2-02 guard status and the Phase 5 boundary attestation; no per-tick events)
     expect(
       events
         .filter((e) => e.type === 'CLAUDE_SYSTEM')
         .map((e) => (e.payload as { subtype?: string }).subtype),
-    ).toEqual(['run_preflight', 'execution_boundary']);
+    ).toEqual(['run_preflight', 'pretool_guard', 'execution_boundary', 'pretool_guard']);
     expect(
       (events.at(-1)?.payload as { stream: { thinkingTokenTicks: number } }).stream.thinkingTokenTicks,
     ).toBe(50);
@@ -363,6 +363,130 @@ describe('ExecutionService lifecycle', () => {
     await service.shutdown();
     expect(store.runs.require(run.id).status).toBe('INTERRUPTED');
     expect(() => service.startRun({ task: 'T2' })).toThrow(/shutting down/);
+  });
+
+  // DC-V2-02: scoped PreToolUse guard wiring.
+  describe('PreToolUse guard (DC-V2-02)', () => {
+    it('wires a SETUP_COMPLETE guard without claiming hook invocation for the fake CLI', async () => {
+      const real = new ClaudeCliAdapter({ claudePath: FAKE_CLAUDE, skipAuthCheck: false });
+      let capturedArgs: string[] | undefined;
+      let capturedGuardDir: string | undefined;
+      const adapter: ClaudeAdapter = {
+        preflight: () => real.preflight(),
+        start: async (opts) => {
+          capturedGuardDir = opts.extraEnv.DEVCONTROL_GUARD_DIR;
+          const child = await real.start(opts);
+          capturedArgs = child.invocation.args;
+          return child;
+        },
+      };
+      const { service, store } = setup(adapter);
+      addTask('T1');
+      const run = await service.waitForRun(service.startRun({ task: 'T1' }).id);
+      expect(run.status).toBe('SUCCEEDED');
+
+      expect(capturedArgs).toContain('--settings');
+      expect(capturedGuardDir).toBeTruthy();
+      expect(
+        store.events
+          .list(run.id)
+          .find((e) => e.type === 'CLAUDE_SYSTEM' && (e.payload as { subtype?: string }).subtype === 'pretool_guard')
+          ?.payload,
+      ).toMatchObject({ status: 'SETUP_COMPLETE' });
+      // The fake Claude process does not invoke our hook: avoid falsely marking it active.
+      expect(store.events.list(run.id).some((e) =>
+        e.type === 'CLAUDE_SYSTEM' &&
+        (e.payload as { subtype?: string; status?: string }).subtype === 'pretool_guard' &&
+        (e.payload as { status?: string }).status === 'NOT_OBSERVED',
+      )).toBe(true);
+      // The guard directory is DevControl-owned (under dataDir, never the run worktree) and is
+      // removed once the run finishes.
+      expect(capturedGuardDir).toContain(h.config.dataDir);
+      expect(fs.existsSync(capturedGuardDir as string)).toBe(false);
+    });
+
+    it('stops a run after 3 same-intent denials, auditing each one, while preserving the worktree and protected branch', async () => {
+      const real = new ClaudeCliAdapter({ claudePath: FAKE_CLAUDE, skipAuthCheck: false });
+      const adapter: ClaudeAdapter = {
+        preflight: () => real.preflight(),
+        start: async (opts) => {
+          // Simulates what the real PreToolUse hook would have written to disk for three
+          // distinct `npm test`-shaped commands sharing the "test" intent, before Claude's
+          // own process is even spawned — exercising ExecutionService's limiter in isolation
+          // from the (separately-tested) hook subprocess itself.
+          const guardDir = opts.extraEnv.DEVCONTROL_GUARD_DIR as string;
+          const denialsFile = path.join(guardDir, 'denials.jsonl');
+          for (let i = 0; i < 3; i++) {
+            fs.appendFileSync(
+              denialsFile,
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                runId: opts.extraEnv.DEVCONTROL_RUN_ID,
+                intent: 'test',
+                reason: 'denied for test',
+                alternative: 'no approved alternative',
+                fingerprint: `test:${i}`,
+                toolName: 'Bash',
+              }) + '\n',
+            );
+          }
+          return real.start(opts);
+        },
+      };
+      const { service, store } = setup(adapter);
+      const mainHeadBefore = gitIn(h.repo, 'rev-parse', 'main');
+      addTask('T1', { directives: ['write src/partial.txt partial work', 'sleep 4000'] });
+      const run = await service.waitForRun(service.startRun({ task: 'T1' }).id);
+
+      expect(run).toMatchObject({ status: 'FAILED', errorCode: 'POLICY_DENIAL_LIMIT' });
+      const events = store.events.list(run.id);
+      expect(events.filter((e) => e.type === 'PERMISSION_DENIAL')).toHaveLength(3);
+      expect(
+        events.find((e) => e.type === 'SYSTEM_WARNING' && (e.payload as { code?: string }).code === 'POLICY_DENIAL_LIMIT'),
+      ).toBeDefined();
+      expect(store.tasks.get('demo', 'T1')?.status).toBe('READY');
+
+      // Preserved, not destroyed: the worktree (with the file Claude already wrote) and main.
+      expect(run.workspacePath).toBeTruthy();
+      expect(fs.existsSync(run.workspacePath as string)).toBe(true);
+      expect(fs.existsSync(path.join(run.workspacePath as string, 'src', 'partial.txt'))).toBe(true);
+      expect(gitIn(h.repo, 'rev-parse', 'main')).toBe(mainHeadBefore);
+    }, 20_000);
+
+    it('does not misclassify a different intent or a successful run as a repeated denial', async () => {
+      const real = new ClaudeCliAdapter({ claudePath: FAKE_CLAUDE, skipAuthCheck: false });
+      const adapter: ClaudeAdapter = {
+        preflight: () => real.preflight(),
+        start: async (opts) => {
+          const guardDir = opts.extraEnv.DEVCONTROL_GUARD_DIR as string;
+          const denialsFile = path.join(guardDir, 'denials.jsonl');
+          const write = (intent: string, i: number) =>
+            fs.appendFileSync(
+              denialsFile,
+              JSON.stringify({
+                ts: new Date().toISOString(),
+                runId: opts.extraEnv.DEVCONTROL_RUN_ID,
+                intent,
+                reason: 'denied',
+                alternative: 'no approved alternative',
+                fingerprint: `${intent}:${i}`,
+                toolName: 'Bash',
+              }) + '\n',
+            );
+          write('test', 0);
+          write('network', 0);
+          write('test', 1);
+          return real.start(opts);
+        },
+      };
+      const { service, store } = setup(adapter);
+      addTask('T1');
+      const run = await service.waitForRun(service.startRun({ task: 'T1' }).id);
+      // Only 2 "test" denials and 1 "network" denial were ever written: neither reaches the
+      // limit of 3, and a legitimate successful run must not be stopped or marked FAILED.
+      expect(run.status).toBe('SUCCEEDED');
+      expect(store.events.list(run.id).filter((e) => e.type === 'PERMISSION_DENIAL')).toHaveLength(3);
+    });
   });
 });
 

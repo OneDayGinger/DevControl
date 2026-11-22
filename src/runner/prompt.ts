@@ -6,6 +6,8 @@ export type PromptContext = {
   specHash: string;
   branchName: string;
   protectedPaths: string[];
+  /** DC-V2-01: project-specific permission/verification guidance, computed before Claude starts. */
+  permissionGuidance?: string;
   /** Phase 4 rework: candidate this worktree starts from and validated fix requests. */
   rework?: { candidateCommit: string; fixInstruction: string; instructionHash: string };
 };
@@ -29,6 +31,7 @@ export function buildPrompt(ctx: PromptContext): string {
     '- Finish with a short summary of what you changed and how you verified it. A human reviews your work;',
     '  do not claim the task is approved or complete.',
     '',
+    ...(ctx.permissionGuidance ? [ctx.permissionGuidance, ''] : []),
     `The approved task specification (sha256 ${ctx.specHash}) follows verbatim:`,
     '',
     '<task-spec>',

@@ -34,6 +34,7 @@ import { hashSpec, normalizeSpec } from '../parser/markdown-task.js';
 import type { ClaudeAdapter, ClaudeExit, ClaudeProcess } from '../runner/claude-adapter.js';
 import { protectedPathRules } from '../runner/claude-adapter.js';
 import { type ProcessTreeKiller, stopProcessTree } from '../runner/process-manager.js';
+import { buildPermissionGuidance, computeRunPreflight } from '../runner/preflight.js';
 import { buildPrompt } from '../runner/prompt.js';
 import { ClaudeStreamTranslator, JsonLineDecoder } from '../runner/stream-parser.js';
 import type { Store } from '../storage/store.js';
@@ -62,6 +63,8 @@ export type ExecutionServiceDeps = {
   resources?: ResourceGuard;
   /** Phase 5: test-only fault injection (never configurable at runtime). */
   failpoints?: Failpoints;
+  /** DC-V2-01: environment read for run preflight checks (names/presence only, never logged as values). */
+  env?: NodeJS.ProcessEnv;
 };
 
 export type StartRunRequest = {
@@ -447,10 +450,45 @@ export class ExecutionService {
       }
 
       const branchName = `devcontrol/${task.id}/${runId.slice(0, 8)}`;
+
       workspacePath = path.join(this.deps.config.worktreesDir, project.id, runId);
       await addWorktree(project.repoPath, workspacePath, branchName, baseCommit);
       this.store.runs.update(runId, { workspacePath, branchName, baseCommit });
       if (handle.stopReason) return await this.finishWithoutProcess(handle);
+
+      // ---- Run preflight (DC-V2-01): use the actual run workspace, after its
+      // creation but before boundary setup or any paid Claude invocation. ----
+      const runPreflight = computeRunPreflight({
+        runId,
+        task,
+        project,
+        branchName,
+        baseRef,
+        baseCommit,
+        env: this.deps.env ?? process.env,
+        worktreePath: workspacePath,
+      });
+      this.appendEvent(handle, {
+        type: 'CLAUDE_SYSTEM',
+        payload: {
+          subtype: 'run_preflight',
+          status: runPreflight.status,
+          os: runPreflight.os,
+          model: runPreflight.model,
+          permissionMode: runPreflight.permissionMode,
+          allowedTools: runPreflight.allowedTools,
+          disallowedTools: runPreflight.disallowedTools,
+          verificationCommandNames: runPreflight.verificationCommandNames,
+          checks: runPreflight.checks,
+        },
+      });
+      if (runPreflight.blocked) {
+        const blockers = runPreflight.checks.filter((c) => c.required && c.status === 'BLOCK');
+        throw new DevControlError(
+          'PREFLIGHT_BLOCKED',
+          `Run preflight failed before Claude was started: ${blockers.map((b) => b.detail).join('; ')}`,
+        );
+      }
 
       // ---- Execution boundary (Phase 5): host-restricted or verified isolated ----
       const boundary = this.deps.boundary ?? new HostRestrictedBoundary();
@@ -501,6 +539,7 @@ export class ExecutionService {
           specHash: run.taskSpecHash,
           branchName,
           protectedPaths: project.protectedPaths,
+          permissionGuidance: buildPermissionGuidance(runPreflight),
           rework: req.rework,
         }),
         model: project.claude.model,

@@ -21,6 +21,7 @@ export type ErrorCode =
   | 'CLAUDE_AUTH_FAILED'
   | 'WORKSPACE_ERROR'
   | 'GIT_ERROR'
+  | 'PREFLIGHT_BLOCKED'
   | 'INTERNAL';
 
 const exitCodeFor: Record<ErrorCode, number> = {
@@ -35,6 +36,7 @@ const exitCodeFor: Record<ErrorCode, number> = {
   CLAUDE_AUTH_FAILED: ExitCode.ERROR,
   WORKSPACE_ERROR: ExitCode.ERROR,
   GIT_ERROR: ExitCode.ERROR,
+  PREFLIGHT_BLOCKED: ExitCode.ERROR,
   INTERNAL: ExitCode.ERROR,
 };
 

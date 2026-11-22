@@ -31,7 +31,7 @@ afterEach(async () => {
   h?.cleanup();
 });
 
-function setup(adapter?: ClaudeAdapter, overrides: { repoPath?: string } = {}) {
+function setup(adapter?: ClaudeAdapter, overrides: { repoPath?: string; verificationCommand?: { name: string; run: string[] } } = {}) {
   h = makeHome();
   if (overrides.repoPath) {
     const file = path.join(h.config.projectsDir, 'demo', 'project.yaml');
@@ -50,7 +50,13 @@ function setup(adapter?: ClaudeAdapter, overrides: { repoPath?: string } = {}) {
     adapter: adapter ?? new ClaudeCliAdapter({ claudePath: FAKE_CLAUDE, skipAuthCheck: false, env: h.env }),
     killer: defaultTreeKiller(),
     logger: silentLogger,
-    loadProject: (id) => readProjectFile(path.join(h.config.projectsDir, id, 'project.yaml')),
+    loadProject: (id) => {
+      const project = readProjectFile(path.join(h.config.projectsDir, id, 'project.yaml'));
+      if (overrides.verificationCommand) {
+        return { ...project, verification: { ...project.verification, commands: [{ ...overrides.verificationCommand, timeoutSeconds: 600 }] } };
+      }
+      return project;
+    },
   });
   return { store, service };
 }
@@ -171,6 +177,35 @@ describe('ExecutionService lifecycle', () => {
     expect(store.tasks.get('demo', 'T1')?.status).toBe('READY');
   });
 
+  it('blocks a missing required verification executable without starting Claude', async () => {
+    const real = new ClaudeCliAdapter({ claudePath: FAKE_CLAUDE, skipAuthCheck: true });
+    let started = 0;
+    const adapter: ClaudeAdapter = {
+      preflight: () => real.preflight(),
+      start: (opts) => {
+        started++;
+        return real.start(opts);
+      },
+    };
+    const { service, store } = setup(adapter, {
+      verificationCommand: { name: 'missing', run: ['definitely-unavailable-xyzzy-9271', '--version'] },
+    });
+    addTask('T1');
+    const done = await service.waitForRun(service.startRun({ task: 'T1' }).id);
+    expect(done).toMatchObject({ status: 'FAILED', errorCode: 'PREFLIGHT_BLOCKED' });
+    expect(started).toBe(0);
+    expect(store.tasks.get('demo', 'T1')?.status).toBe('READY');
+    expect(
+      store.events.list(done.id).find((e) =>
+        e.type === 'CLAUDE_SYSTEM' && (e.payload as { subtype?: string }).subtype === 'run_preflight',
+      )?.payload,
+    ).toMatchObject({ status: 'BLOCK' });
+    expect(store.events.list(done.id).some((e) => e.type === 'RUN_STARTED')).toBe(false);
+    // A Git worktree is created before preflight so ignored local.properties is not
+    // confused with the real run environment. It stays available for audit.
+    expect(done.workspacePath).toBeTruthy();
+  });
+
   it('fails with WORKSPACE_ERROR when the project repo is not a git repository', async () => {
     const plain = path.join(makeHome().home, 'not-a-repo');
     fs.mkdirSync(plain, { recursive: true });
@@ -208,12 +243,13 @@ describe('ExecutionService lifecycle', () => {
       .map((e) => (e.payload as { text: string }).text);
     expect(texts.filter((t) => t === 'before')).toHaveLength(1); // duplicate dropped
     expect(texts).toContain('분할된 UTF-8 메시지 — 한글과 emoji 🚀 테스트');
-    // ticks aggregated, not stored (the only CLAUDE_SYSTEM event is the Phase 5 boundary attestation)
+    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-01 preflight and the
+    // Phase 5 boundary attestation; no per-tick events)
     expect(
       events
         .filter((e) => e.type === 'CLAUDE_SYSTEM')
         .map((e) => (e.payload as { subtype?: string }).subtype),
-    ).toEqual(['execution_boundary']);
+    ).toEqual(['run_preflight', 'execution_boundary']);
     expect(
       (events.at(-1)?.payload as { stream: { thinkingTokenTicks: number } }).stream.thinkingTokenTicks,
     ).toBe(50);

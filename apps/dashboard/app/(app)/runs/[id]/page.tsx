@@ -224,8 +224,7 @@ export default function RunPage() {
               <p className="notice notice-warn">일부 이벤트 저장 실패 ({issues!.droppedEvents}개)</p>
             ) : null}
             <p className="muted small">
-              경고 {issues!.warnings}건 · 도구 오류 {issues!.toolErrors}건 · stderr {issues!.stderrLines}줄.
-              이 숫자는 실행이 끝났다는 사실과는 별개이며, Task 승인 전 결과 검토에서 근거를 확인하세요.
+              위 숫자는 실행이 끝났다는 사실과는 별개입니다. Task 승인 전 결과 검토에서 근거를 확인하세요.
             </p>
           </div>
         </details>

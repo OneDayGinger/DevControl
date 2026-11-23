@@ -1,0 +1,39 @@
+---
+id: M0-01
+title: Bootstrap the Gradle build
+dependencies: []
+limits:
+  timeoutSeconds: 1800
+  maxTurns: 60
+---
+
+# Bootstrap the Gradle build
+
+## Objective
+
+Create a reproducible Gradle (Kotlin DSL) build for the InkGraph core module so that
+`./gradlew build` succeeds on a clean checkout.
+
+## Scope
+
+- Add `settings.gradle.kts` and `build.gradle.kts` for a single `core` module
+- Configure the Kotlin JVM plugin with JVM toolchain 17
+- Add the Gradle wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper/*`)
+- Add one placeholder unit test so the test task runs
+
+## Out of Scope
+
+- Android or multiplatform targets
+- CI configuration
+- Publishing and versioning
+
+## Acceptance Criteria
+
+- `./gradlew build` completes successfully
+- The placeholder test is executed and passes
+- No files outside the repository root are created
+
+## Verification
+
+- Run `./gradlew build` and report the result
+- List the files that were added

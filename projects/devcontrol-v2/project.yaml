@@ -1,0 +1,50 @@
+# Separate self-development profile for DevControl's execution core.
+# The existing 'devcontrol' (dashboard-only) profile is intentionally untouched.
+id: devcontrol-v2
+name: DevControl v2 Core
+repoPath: ../..
+baseRef: main
+protectedBranches: [main, master]
+protectedPaths:
+  - .env
+  - '.env.*'
+  - '*.pem'
+  - '*.key'
+  - '.github/**'
+  - 'data/**'
+  - 'projects/**'
+  - 'tasks/**'
+  - 'scripts/**'
+  - 'apps/**'
+defaultTimeoutSeconds: 3600
+claude:
+  model: sonnet
+  permissionMode: acceptEdits
+  allowedTools:
+    - 'Bash(npm run:*)'
+    - 'Bash(git status:*)'
+    - 'Bash(git diff:*)'
+    - 'Bash(git log:*)'
+  disallowedTools:
+    - 'Bash(git push:*)'
+    - 'Bash(git commit:*)'
+    - 'Bash(git merge:*)'
+    - 'Bash(git reset:*)'
+    - 'Bash(git clean:*)'
+    - 'Bash(curl:*)'
+    - 'Bash(wget:*)'
+  passEnv: []
+verification:
+  commands:
+    - name: typecheck
+      run: ["cmd.exe", "/d", "/c", "npm", "run", "typecheck"]
+      timeoutSeconds: 900
+    - name: lint
+      run: ["cmd.exe", "/d", "/c", "npm", "run", "lint"]
+      timeoutSeconds: 900
+    - name: unit-tests
+      run: ["cmd.exe", "/d", "/c", "npm", "run", "test"]
+      timeoutSeconds: 900
+    - name: core-build
+      run: ["cmd.exe", "/d", "/c", "npm", "run", "build"]
+      timeoutSeconds: 900

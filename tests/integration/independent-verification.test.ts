@@ -395,6 +395,93 @@ describe('independent verification: concurrency, idempotency, crash recovery', (
   });
 });
 
+async function api(method: string, p: string, body?: unknown, token = daemon?.token) {
+  const res = await fetch(`http://127.0.0.1:${daemon?.port}/api${p}`, {
+    method,
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> & { [k: string]: any } }; // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+
+describe('DC-V2-06: deterministic gateway for independent verification (HTTP)', () => {
+  it('rejects without the daemon token', async () => {
+    h = makeHome({ projectYaml: yaml([cmdLine('unit-tests', node('process.exit(0)'))]) });
+    daemon = await startDaemon(h);
+    const runId = await startAndFinish('T1', { directives: ['write src/feature.ts hi'] });
+    const res = await api('POST', `/runs/${runId}/verify-independent`, { confirm: true, actor: 'dashboard' }, '');
+    expect(res.status).toBe(401);
+  });
+
+  it('refuses without an explicit confirm:true, before any command runs', async () => {
+    h = makeHome({ projectYaml: yaml([cmdLine('unit-tests', node('process.exit(0)'))]) });
+    daemon = await startDaemon(h);
+    const runId = await startAndFinish('T1', { directives: ['write src/feature.ts hi'] });
+    const res = await api('POST', `/runs/${runId}/verify-independent`, { actor: 'dashboard' });
+    expect(res.status).toBe(400);
+    const s = Store.open(h.config.dbPath);
+    try {
+      expect(s.verifications.listForRun(runId)).toEqual([]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it('confirm:true routes to the exact same service method as the CLI and reports PASS/FAIL truthfully', async () => {
+    h = makeHome({ projectYaml: yaml([cmdLine('unit-tests', node('process.exit(0)'))]) });
+    daemon = await startDaemon(h);
+    const runId = await startAndFinish('T1', { directives: ['write src/feature.ts hi'] });
+
+    const res = await api('POST', `/runs/${runId}/verify-independent`, { confirm: true, actor: 'dashboard' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const verification = res.body.verification as { status: string; runId: string };
+    expect(verification.status).toBe('PASS');
+    expect(verification.runId).toBe(runId);
+
+    const list = await api('GET', `/runs/${runId}/verifications`);
+    expect(list.status).toBe(200);
+    expect((list.body.verifications as unknown[]).length).toBe(1);
+  });
+
+  it('a non-terminal run is rejected (409) and never silently queued', async () => {
+    h = makeHome({ projectYaml: yaml([cmdLine('unit-tests', node('process.exit(0)'))]) });
+    daemon = await startDaemon(h);
+    const file = h.writeTask('T1', { directives: ['hang'] });
+    expect((await cli(h, ['task', 'import', file])).code).toBe(0);
+    const started = await api('POST', '/runs', { task: 'T1' });
+    expect(started.status).toBe(201);
+    const runId = (started.body.run as { id: string }).id;
+
+    const res = await api('POST', `/runs/${runId}/verify-independent`, { confirm: true, actor: 'dashboard' });
+    expect(res.status).toBe(409);
+
+    await (daemon as Daemon).service.stopRun(runId);
+    await (daemon as Daemon).service.waitForRun(runId);
+  });
+
+  it('two concurrent confirmed HTTP requests for the same run never both execute: one PASSes, the other is rejected', async () => {
+    h = makeHome({ projectYaml: yaml([cmdLine('unit-tests', node('process.exit(0)'), 5)]) });
+    daemon = await startDaemon(h);
+    const runId = await startAndFinish('T1', { directives: ['write src/feature.ts hi'] });
+
+    const [a, b] = await Promise.all([
+      api('POST', `/runs/${runId}/verify-independent`, { confirm: true, actor: 'dashboard' }),
+      api('POST', `/runs/${runId}/verify-independent`, { confirm: true, actor: 'api' }),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    const s = Store.open(h.config.dbPath);
+    try {
+      expect(s.verifications.listForRun(runId)).toHaveLength(1);
+    } finally {
+      s.close();
+    }
+  });
+});
+
 async function startAndFinish(id: string, opts: Parameters<TestHome['writeTask']>[1] = {}): Promise<string> {
   const file = h.writeTask(id, opts);
   expect((await cli(h, ['task', 'import', file])).code).toBe(0);

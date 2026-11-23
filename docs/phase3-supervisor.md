@@ -103,6 +103,12 @@ OpenAI SDK를 import하는 곳은 `src/supervisor/openai-adapter.ts` 한 곳뿐�
   동일 Run에 대한 동시 호출은 DB 유일 인덱스로 단일화되고(둘째 호출은 충돌 오류), 크래시로 멈춘 시도는 자동 재시도 없이
   `INCONCLUSIVE(ORPHANED)`로 종결된 뒤에만 새 시도가 허용됩니다. `Run.status`(SUCCEEDED/FAILED 등)·사람 승인·GPT 사용량은
   이 결과로 절대 바뀌지 않습니다.
+- **DC-V2-06 (GPT 채팅형 개발 감독관, 범위 축소됨)**: 이번 작업 실행 환경에서는 `apps/**` 경로 전체가 쓰기 금지 보호 경로로
+  지정되어 있어 `apps/dashboard`의 채팅 페이지·BFF 엔드포인트를 구현할 수 없었습니다. 추가된 것은 `/api/runs/:id/verify-
+  independent`뿐이며, 기존 CLI 전용 메서드(`run verify --independent`)를 daemon HTTP 경로로도 노출해 향후 채팅 UI가
+  child_process 래퍼 없이 바로 쓸 수 있게 한 것입니다. 모델이 타입드 액션(Task 실행/재개/검증)을 직접 제안하는 새 출력
+  스키마와 "제안 확인" 게이트웨이는 구현되지 않았습니다 — `review_requests`/`review_snapshots`의 `kind` CHECK 제약을
+  바꾸는 스키마 마이그레이션이 필요한데, UI 없이는 검증할 수 없는 상태로 그 위험을 감수할 가치가 없다고 판단했습니다.
 - 판정 규칙(코드로 강제): 존재하지 않는 ref는 제거·기록, 근거 없는 HIGH/CRITICAL finding 제거, 근거 없는(또는 Claude 주장만
   있는) MET → UNCLEAR, PASS 권고는 모든 조건이 근거 있는 MET이고 기계적 FAIL이 없을 때만(아니면 NEEDS_HUMAN), 근거가
   빠졌으면 INCONCLUSIVE. 거부·불완전·JSON/스키마 오류는 **재호출 없이** INCONCLUSIVE.
@@ -134,6 +140,8 @@ PowerShell: `$env:DEVCONTROL_GPT_LIVE_TEST='YES'; npm run test:gpt:live -- --con
 | GET      | `/api/supervisor/status?project=&task=`                           | 모드, 모델·요율, 호출 가능 여부, 차단 사유, 계량기 (키는 boolean만)        |
 | POST     | `/api/supervisor/disable` `{confirm:true}`                        | Kill switch                                                                |
 | GET/POST | `/api/runs/:id/checks`                                            | 기계적 검증 조회/실행                                                      |
+| POST     | `/api/runs/:id/verify-independent` `{confirm:true}`               | DC-V2-06: 독립 검증(DC-V2-05) 실행 게이트웨이. CLI와 동일한 서비스 메서드    |
+| GET      | `/api/runs/:id/verifications`                                     | 해당 Run의 독립 검증 기록(append-only) 조회                                |
 | GET      | `/api/runs/:id/reviews/preview`                                   | manifest·예약 비용 미리보기 (호출 없음)                                    |
 | GET/POST | `/api/runs/:id/reviews`                                           | 리뷰 이력 / 요청 `{confirmExternalTransfer, manifestHash, idempotencyKey}` |
 | GET      | `/api/reviews/:id`, `/api/reviews/:id/evidence`                   | 상태·판정·사용량·STALE / 전송 근거                                         |

@@ -188,6 +188,13 @@ const DisableBody = z
   })
   .strict();
 const ChecksBody = z.object({ actor: z.enum(['dashboard', 'api']).default('api') }).strict();
+const VerifyIndependentBody = z
+  .object({
+    /** Explicit human acknowledgement that commands execute on this host (HOST_RESTRICTED is not a sandbox). */
+    confirm: z.literal(true, { error: 'confirm: true is required (HOST_RESTRICTED is not a sandbox)' }),
+    actor: ActorSchema,
+  })
+  .strict();
 const ResumeBody = z
   .object({
     /** Explicit human confirmation; a dry-run preview never reaches this route. */
@@ -680,6 +687,24 @@ export class Daemon {
       route('POST', '/runs/:id/checks', async ({ send, params, req }) => {
         const body = parseBody(ChecksBody, await readJson(req));
         send(200, { checks: await this.reviews.runChecks(params.id as string, body.actor) });
+      }),
+      // DC-V2-06: deterministic gateway for the existing DC-V2-05 independent-verification
+      // service method. Previously only reachable from the CLI (`run verify --independent`); a
+      // typed chat proposal binds to a run id and must route through the daemon like `run start`
+      // and `run resume` already do, never a child_process CLI wrapper. One DB-level unique
+      // index (`independent_verifications_one_active_per_run`) rejects a concurrent duplicate
+      // for the same run instead of starting a second verification.
+      route('POST', '/runs/:id/verify-independent', async ({ send, params, req }) => {
+        const body = parseBody(VerifyIndependentBody, await readJson(req));
+        const verification = await this.reviews.runIndependentVerification(params.id as string, {
+          actor: body.actor,
+          confirmed: body.confirm,
+        });
+        send(200, { verification });
+      }),
+      route('GET', '/runs/:id/verifications', ({ send, params }) => {
+        const run = s.runs.resolve(params.id as string);
+        send(200, { runId: run.id, verifications: this.reviews.listIndependentVerifications(run.id) });
       }),
       route('GET', '/runs/:id/reviews/preview', async ({ send, params }) => {
         send(200, await this.reviews.previewReview(params.id as string));

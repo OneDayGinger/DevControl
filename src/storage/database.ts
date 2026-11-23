@@ -506,6 +506,52 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER run_resumes_no_update BEFORE UPDATE ON run_resumes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   CREATE TRIGGER run_resumes_no_delete BEFORE DELETE ON run_resumes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  /* 7: DC-V2-05 independent deterministic verification (additive only). */ `
+  CREATE TABLE verification_checkpoints (
+    run_id             TEXT PRIMARY KEY REFERENCES runs(id),
+    checkpoint_commit  TEXT NOT NULL,
+    checkpoint_tree    TEXT NOT NULL,
+    ref_name           TEXT NOT NULL UNIQUE,
+    files_changed      INTEGER NOT NULL,
+    created_at         TEXT NOT NULL
+  );
+  CREATE TRIGGER verification_checkpoints_no_update BEFORE UPDATE ON verification_checkpoints BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER verification_checkpoints_no_delete BEFORE DELETE ON verification_checkpoints BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+
+  -- One append-only report per attempt; at most one RUNNING row per run enforces single-flight
+  -- (a second concurrent independent verification of the same run fails on this index, not on
+  -- an in-memory lock, so it holds across separate CLI processes).
+  CREATE TABLE independent_verifications (
+    id                 TEXT PRIMARY KEY,
+    run_id             TEXT NOT NULL REFERENCES runs(id),
+    status             TEXT NOT NULL CHECK (status IN ('RUNNING','PASS','FAIL','BLOCKED','INCONCLUSIVE')),
+    fingerprint        TEXT NOT NULL,
+    checkpoint_commit  TEXT,
+    checkpoint_tree    TEXT,
+    policy_version     TEXT NOT NULL,
+    policy_hash        TEXT,
+    commands_json      TEXT,
+    checks_json        TEXT,
+    block_reason       TEXT,
+    block_detail       TEXT,
+    actor              TEXT NOT NULL,
+    started_at         TEXT NOT NULL,
+    ended_at           TEXT,
+    duration_ms        INTEGER,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX independent_verifications_one_active_per_run ON independent_verifications(run_id)
+    WHERE status = 'RUNNING';
+  CREATE INDEX independent_verifications_by_run ON independent_verifications(run_id, created_at);
+  CREATE TRIGGER independent_verifications_no_delete BEFORE DELETE ON independent_verifications BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  -- The only allowed update is RUNNING -> a terminal status, recording the same attempt's identity.
+  CREATE TRIGGER independent_verifications_terminal BEFORE UPDATE ON independent_verifications
+    WHEN OLD.status <> 'RUNNING'
+      OR NEW.id <> OLD.id OR NEW.run_id <> OLD.run_id OR NEW.fingerprint <> OLD.fingerprint
+      OR NEW.actor <> OLD.actor OR NEW.started_at <> OLD.started_at OR NEW.created_at <> OLD.created_at
+    BEGIN SELECT RAISE(ABORT, 'invalid independent verification transition'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

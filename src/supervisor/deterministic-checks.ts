@@ -6,6 +6,7 @@ import type { Task } from '../domain/task.js';
 import { matchesAny, worktreeTreeHash } from '../git/git.js';
 import { parseTaskMarkdown } from '../parser/markdown-task.js';
 import { buildChildEnv } from '../runner/claude-adapter.js';
+import type { ProcessTreeKiller } from '../runner/process-manager.js';
 import type { Store } from '../storage/store.js';
 import { redactString } from '../util/redact.js';
 
@@ -29,7 +30,7 @@ export type CheckResult = {
   command?: string[];
 };
 
-const OUTPUT_TAIL = 4000;
+export const OUTPUT_TAIL = 4000;
 
 export function staticChecks(store: Store, run: Run, task: Task): CheckResult[] {
   const changes = store.runs.getChanges(run.id);
@@ -80,22 +81,33 @@ export function staticChecks(store: Store, run: Run, task: Task): CheckResult[] 
   return results;
 } // prettier-ignore
 
-function runCommand(
+/**
+ * Spawns one trusted, admin-approved command (argv, no shell). Shared by the legacy
+ * `run verify` path and DC-V2-05's independent verification mode. `killer`, when given, kills
+ * the whole descendant process tree on timeout/abort instead of only the immediate child
+ * (needed for commands like `npm test` that spawn further processes); omitting it preserves
+ * the exact pre-DC-V2-05 behavior of the legacy path.
+ */
+export function runCommand(
   argv: string[],
   cwd: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  killer?: ProcessTreeKiller,
 ): Promise<{
   exitCode: number | null;
   timedOut: boolean;
   output: string;
   durationMs: number;
   spawnError?: string;
+  /** True when the AbortSignal fired, regardless of the eventual process exit code. */
+  aborted?: boolean;
 }> {
   const started = Date.now();
   return new Promise((resolve) => {
     let output = '';
     let timedOut = false;
+    let aborted = false;
     let child;
     try {
       child = spawn(argv[0] as string, argv.slice(1), {
@@ -104,6 +116,7 @@ function runCommand(
         windowsHide: true,
         env: buildChildEnv(process.env, [], {}),
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(killer && process.platform !== 'win32' ? { detached: true } : {}),
       });
     } catch (err) {
       resolve({
@@ -121,6 +134,10 @@ function runCommand(
     child.stdout.on('data', append);
     child.stderr.on('data', append);
     const kill = () => {
+      if (killer && child.pid) {
+        void killer.kill(child.pid);
+        return;
+      }
       try {
         child.kill('SIGKILL');
       } catch {
@@ -131,12 +148,19 @@ function runCommand(
       timedOut = true;
       kill();
     }, timeoutMs);
-    signal?.addEventListener('abort', kill, { once: true });
+    const onAbort = () => {
+      aborted = true;
+      kill();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
     child.on('error', (err) => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       resolve({
         exitCode: null,
         timedOut,
+        aborted,
         output,
         durationMs: Date.now() - started,
         spawnError: err.message,
@@ -144,7 +168,8 @@ function runCommand(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ exitCode: code, timedOut, output, durationMs: Date.now() - started });
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ exitCode: code, timedOut, aborted, output, durationMs: Date.now() - started });
     });
   });
 }

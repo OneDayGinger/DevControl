@@ -234,6 +234,13 @@
       "tables": [
         "run_resumes"
       ]
+    },
+    {
+      "version": 7,
+      "tables": [
+        "independent_verifications",
+        "verification_checkpoints"
+      ]
     }
   ],
   "gptPolicy": {

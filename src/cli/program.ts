@@ -480,7 +480,27 @@ export function createProgram(ctx: Context): Command {
     )
     .argument('<run>', 'run id (or unique prefix)')
     .option('--json', 'JSON output')
-    .action(async (ref: string, opts: { json?: boolean }) => {
+    .option(
+      '--independent',
+      'opt-in (DC-V2-05): execute project-approved verification.commands outside the Claude CLI ' +
+        'process, pinned to an immutable checkpoint of the run, in its own append-only PASS/FAIL/' +
+        'BLOCKED/INCONCLUSIVE report — never runs automatically, never calls Claude or GPT',
+    )
+    .option('--confirm', 'required with --independent: commands execute on this host (HOST_RESTRICTED is not a sandbox)')
+    .action(async (ref: string, opts: { json?: boolean; independent?: boolean; confirm?: boolean }) => {
+      if (opts.independent) {
+        const report = await supervisorService().runIndependentVerification(ref, {
+          actor: 'cli',
+          confirmed: Boolean(opts.confirm),
+        });
+        // A non-PASS verification must fail the CLI process even in JSON mode.
+        if (report.status !== 'PASS') ctx.exitCode = ExitCode.CONFLICT;
+        if (opts.json) return ctx.json({ verification: report });
+        ctx.out(`${report.status.padEnd(12)} run ${report.runId} (verification ${report.id})`);
+        for (const c of report.checks ?? []) ctx.out(`  ${c.status.padEnd(12)} ${c.name.padEnd(20)} ${c.detail}`);
+        if (report.blockDetail) ctx.out(`Reason: ${report.blockDetail}`);
+        return;
+      }
       const checks = await supervisorService().runChecks(ref, 'api');
       if (opts.json) return ctx.json({ checks });
       for (const c of checks) ctx.out(`${c.status.padEnd(8)} ${c.name.padEnd(20)} ${c.detail}`);

@@ -8,6 +8,7 @@ import { OperationsRepository } from './operations-repository.js';
 import { ResumeRepository } from './resume-repository.js';
 import { RunRepository } from './run-repository.js';
 import { ProjectRepository, TaskRepository } from './task-repository.js';
+import { VerificationRepository } from './verification-repository.js';
 
 /** One SQLite connection plus the repositories that share it. */
 export class Store {
@@ -20,6 +21,7 @@ export class Store {
   readonly automation: AutomationRepository;
   readonly operations: OperationsRepository;
   readonly resumes: ResumeRepository;
+  readonly verifications: VerificationRepository;
 
   constructor(
     readonly db: DB,
@@ -34,6 +36,7 @@ export class Store {
     this.automation = new AutomationRepository(db, clock);
     this.operations = new OperationsRepository(db, clock);
     this.resumes = new ResumeRepository(db, clock);
+    this.verifications = new VerificationRepository(db, clock);
   }
 
   static open(dbPath: string, options: OpenOptions & { clock?: Clock } = {}): Store {

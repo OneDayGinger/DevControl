@@ -15,6 +15,7 @@ import { runDeterministicChecks } from './deterministic-checks.js';
 import { collectEvidence, type EvidenceSnapshot } from './evidence-collector.js';
 import { FAKE_MODEL, FakeSupervisorAdapter } from './fake-adapter.js';
 import { engageKillSwitch, readKillSwitch } from './gpt-kill-switch.js';
+import { runIndependentVerification } from './independent-verification.js';
 import { OpenAISupervisorAdapter } from './openai-adapter.js';
 import {
   BlockedError,
@@ -644,6 +645,29 @@ export class ReviewService {
       throw new ConflictError(`Run ${run.id} is ${run.status}; verify after it ends`);
     const { results, treeHash } = await runDeterministicChecks(this.store, run, task, project);
     return this.store.reviews.saveChecks(run.id, results, actor, treeHash);
+  }
+
+  /**
+   * DC-V2-05: opt-in independent verification, pinned to an immutable checkpoint of the run and
+   * executed outside the Claude CLI process. Distinct from `runChecks` above (which stays exactly
+   * as it was): this never runs automatically and always needs an explicit confirmation.
+   */
+  async runIndependentVerification(runRef: string, opts: { actor: string; confirmed: boolean }) {
+    const { run, task, project } = this.resolveRun(runRef);
+    return runIndependentVerification(this.store, {
+      run,
+      task,
+      project,
+      actor: opts.actor,
+      confirmed: opts.confirmed,
+      dataDir: this.deps.config.dataDir,
+    });
+  }
+
+  /** Previously recorded independent verification reports for a run (newest first). */
+  listIndependentVerifications(runRef: string) {
+    const { run } = this.resolveRun(runRef);
+    return this.store.verifications.listForRun(run.id);
   }
 
   close(): void {

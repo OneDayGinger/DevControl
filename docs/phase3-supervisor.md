@@ -92,6 +92,17 @@ OpenAI SDK를 import하는 곳은 `src/supervisor/openai-adapter.ts` 한 곳뿐�
 - 기계적 검증(`devcontrol run verify <run>` / 대시보드 "검증 실행"): 보호 경로/브랜치, 명세의 `scopePaths`(선택),
   `project.yaml`의 `verification.commands`(관리자 승인 argv, 셸 없음)의 **실제 종료 코드** → PASS/FAIL/NOT_RUN/UNKNOWN.
   Claude의 "테스트 통과" 보고는 절대 PASS가 되지 않으며, GPT는 이 결과를 바꿀 수 없습니다.
+- **독립 검증(DC-V2-05, opt-in)**: `devcontrol run verify <run> --independent --confirm [--json]`.
+  종료된(terminal) Run의 워크트리를 불변 체크포인트 커밋(`refs/devcontrol/verify/<run>`)으로 고정한 뒤, 그 커밋만을
+  담은 별도의 임시 worktree(`<dataDir>/verify-worktrees/<id>`, 완료 후 삭제)에서 `verification.commands`를 Claude CLI
+  프로세스 바깥에서 직접 실행합니다. 결과는 Run 상태와 분리된 append-only 표(`independent_verifications`)에
+  `PASS`/`FAIL`/`BLOCKED`/`INCONCLUSIVE`로 기록되며 — 필요한 명령이 실제로 실행되어 통과한 경우에만 `PASS`이고, 명령이
+  없거나(`verification.commands` 미설정) 시작할 수 없거나 타임아웃하면 절대 `PASS`가 아닙니다. 기본 `run verify`는
+  이 옵션 없이는 전혀 바뀌지 않으며 모델을 호출하지도, 자동으로 실행되지도 않습니다. `--confirm`은 명령이 이 호스트에서
+  직접 실행된다는 것(`HOST_RESTRICTED`는 샌드박스가 아님)을 운영자가 명시적으로 인지했다는 표시이며, 매 호출마다 필요합니다.
+  동일 Run에 대한 동시 호출은 DB 유일 인덱스로 단일화되고(둘째 호출은 충돌 오류), 크래시로 멈춘 시도는 자동 재시도 없이
+  `INCONCLUSIVE(ORPHANED)`로 종결된 뒤에만 새 시도가 허용됩니다. `Run.status`(SUCCEEDED/FAILED 등)·사람 승인·GPT 사용량은
+  이 결과로 절대 바뀌지 않습니다.
 - 판정 규칙(코드로 강제): 존재하지 않는 ref는 제거·기록, 근거 없는 HIGH/CRITICAL finding 제거, 근거 없는(또는 Claude 주장만
   있는) MET → UNCLEAR, PASS 권고는 모든 조건이 근거 있는 MET이고 기계적 FAIL이 없을 때만(아니면 NEEDS_HUMAN), 근거가
   빠졌으면 INCONCLUSIVE. 거부·불완전·JSON/스키마 오류는 **재호출 없이** INCONCLUSIVE.

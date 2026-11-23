@@ -17,6 +17,13 @@ import {
   type IsolationStatus,
   type PreparedBoundary,
 } from '../isolation/boundary.js';
+import {
+  type ArtifactRootResult,
+  artifactWriteAvailability,
+  buildArtifactGuidance,
+  collectArtifactManifest,
+  prepareArtifactRoot,
+} from '../isolation/run-artifacts.js';
 import { type Failpoints, hit, hitSync } from '../reliability/failpoints.js';
 import { processStartTime, processTreeSize, verifyOwnership } from '../reliability/process-guardian.js';
 import type { ResourceGuard, ResourceViolation } from '../reliability/resource-guard.js';
@@ -441,6 +448,7 @@ export class ExecutionService {
     let baseCommit: string | undefined;
     let protectedHeadsBefore: Record<string, string> = {};
     let prepared: PreparedBoundary | undefined;
+    let artifactRoot: ArtifactRootResult | undefined;
     try {
       this.store.runs.transition(runId, 'STARTING');
 
@@ -514,6 +522,29 @@ export class ExecutionService {
       await addWorktree(project.repoPath, workspacePath, branchName, baseCommit);
       this.store.runs.update(runId, { workspacePath, branchName, baseCommit });
       if (handle.stopReason) return await this.finishWithoutProcess(handle);
+
+      // ---- Diagnostic artifact root (DC-V2-03): reserved outside the worktree/.git before
+      // Claude starts, so prompt guidance and the final report always describe the same path. ----
+      artifactRoot = prepareArtifactRoot(this.deps.config.dataDir, runId);
+      this.appendEvent(handle, {
+        type: 'CLAUDE_SYSTEM',
+        payload: {
+          subtype: 'run_artifacts',
+          root: artifactRoot.root,
+          created: artifactRoot.created,
+          ...(artifactRoot.reason ? { reason: artifactRoot.reason } : {}),
+          writeAvailability: artifactWriteAvailability().status,
+        },
+      });
+      if (!artifactRoot.created) {
+        this.appendEvent(handle, {
+          type: 'SYSTEM_WARNING',
+          payload: {
+            code: 'ARTIFACT_ROOT_UNAVAILABLE',
+            message: `Diagnostic artifact directory could not be reserved for this run (${artifactRoot.reason}); it was never available for this run.`,
+          },
+        });
+      }
 
       // ---- Run preflight (DC-V2-01): use the actual run workspace, after its
       // creation but before boundary setup or any paid Claude invocation. ----
@@ -627,7 +658,7 @@ export class ExecutionService {
           specHash: run.taskSpecHash,
           branchName,
           protectedPaths: project.protectedPaths,
-          permissionGuidance: buildPermissionGuidance(runPreflight),
+          permissionGuidance: [buildPermissionGuidance(runPreflight), buildArtifactGuidance(artifactRoot)].join('\n\n'),
           rework: req.rework,
         }),
         model: project.claude.model,
@@ -743,6 +774,7 @@ export class ExecutionService {
           protectedHeadsBefore,
         )),
       ];
+      this.reportArtifactManifest(handle, artifactRoot);
       await hit(this.deps.failpoints, 'run.after-file-change', { runId });
       await this.finalizeAfterExit(handle, exit, translator, stderrTail, violations);
     } catch (err) {
@@ -765,6 +797,7 @@ export class ExecutionService {
           baseCommit,
           protectedHeadsBefore,
         ).catch(() => undefined);
+        this.reportArtifactManifest(handle, artifactRoot);
       }
       if (handle.stopReason && !handle.process) {
         await this.finishWithoutProcess(handle);
@@ -817,6 +850,18 @@ export class ExecutionService {
       );
       const protectedFiles = changes.files.filter((f) => f.protectedPathViolation).map((f) => f.path);
       if (protectedFiles.length) violations.push(`protected paths modified: ${protectedFiles.join(', ')}`);
+      // DC-V2-03: shown, never hidden, never auto-removed/auto-reverted, and never a violation by
+      // itself — a conservative heuristic can be wrong, so a human decides what to do about it.
+      const suspected = changes.files.filter((f) => f.suspectedArtifact);
+      if (suspected.length) {
+        this.appendEvent(handle, {
+          type: 'SYSTEM_WARNING',
+          payload: {
+            code: 'SUSPECTED_ARTIFACT',
+            message: `${suspected.length} new file(s) look like diagnostic/investigation byproducts rather than deliverable changes; review before merging: ${suspected.slice(0, 20).map((f) => `${f.path} (${f.suspectedArtifact?.reason})`).join('; ')}`,
+          },
+        });
+      }
       this.appendEvent(handle, {
         type: 'WORKSPACE_SNAPSHOT',
         payload: {
@@ -852,6 +897,33 @@ export class ExecutionService {
       });
     }
     return violations;
+  }
+
+  /** DC-V2-03: mechanical record of the run's diagnostic artifact directory, never its own violation. */
+  private reportArtifactManifest(handle: ActiveRun, artifactRoot: ArtifactRootResult | undefined): void {
+    if (!artifactRoot?.created) return;
+    const manifest = collectArtifactManifest(artifactRoot.root);
+    this.appendEvent(handle, {
+      type: 'CLAUDE_SYSTEM',
+      payload: {
+        subtype: 'run_artifacts_summary',
+        root: manifest.root,
+        fileCount: manifest.fileCount,
+        totalBytes: manifest.totalBytes,
+        truncated: manifest.truncated,
+        withinLimits: manifest.withinLimits,
+        rejectedEntries: manifest.rejectedEntries.slice(0, 50),
+      },
+    });
+    if (!manifest.withinLimits) {
+      this.appendEvent(handle, {
+        type: 'SYSTEM_WARNING',
+        payload: {
+          code: 'ARTIFACT_LIMIT_EXCEEDED',
+          message: `Diagnostic artifact directory exceeded its bounds (files=${manifest.fileCount}, bytes=${manifest.totalBytes}); review ${manifest.root} manually.`,
+        },
+      });
+    }
   }
 
   private async finalizeAfterExit(

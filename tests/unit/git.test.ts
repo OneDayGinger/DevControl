@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   addWorktree,
+  classifySuspectedArtifact,
   collectChanges,
   globToRegExp,
   isGitRepo,
@@ -102,5 +103,50 @@ describe('collectChanges', () => {
     fs.mkdirSync(plain);
     expect(await isGitRepo(plain)).toBe(false);
     await expect(collectChanges(plain, baseCommit, [])).rejects.toThrow(/git/);
+  });
+
+  it('flags a newly added file that looks like a diagnostic artifact, without hiding it', async () => {
+    fs.mkdirSync(path.join(wt, 'decompiled'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'decompiled', 'Foo.class'), 'not real bytecode');
+    fs.mkdirSync(path.join(wt, 'api-dump'), { recursive: true });
+    fs.writeFileSync(path.join(wt, 'api-dump', 'spec.json'), '{}');
+    const c = await collectChanges(wt, baseCommit, []);
+    const byPath = Object.fromEntries(c.files.map((f) => [f.path, f]));
+    expect(byPath['decompiled/Foo.class']?.suspectedArtifact).toBeTruthy();
+    expect(byPath['decompiled/Foo.class']?.changeType).toBe('ADDED'); // shown, not hidden
+  });
+
+  it('never flags a genuine modified source file as a suspected artifact', async () => {
+    fs.writeFileSync(path.join(wt, 'src', 'app.txt'), 'modified\n');
+    const c = await collectChanges(wt, baseCommit, []);
+    const byPath = Object.fromEntries(c.files.map((f) => [f.path, f]));
+    expect(byPath['src/app.txt']?.suspectedArtifact).toBeUndefined();
+  });
+});
+
+describe('classifySuspectedArtifact', () => {
+  it.each([
+    ['decompiled/Foo.class', true],
+    ['build/extracted/App.jar', true],
+    ['output.apk', true],
+    ['investigation/notes.jar', true],
+    ['api-dump/spec.json', true], // dir segment match even though the extension is ordinary
+  ])('flags %s as a suspected artifact', (p, expected) => {
+    expect(Boolean(classifySuspectedArtifact(p))).toBe(expected);
+  });
+
+  it.each([
+    'src/app.ts',
+    'README.md',
+    'package.json',
+    'src/dump-utils.ts', // "dump" as a filename substring, not a directory segment: not flagged
+    'image.bin',
+    'docs/architecture.md',
+  ])('does not flag an ordinary source/document path: %s', (p) => {
+    expect(classifySuspectedArtifact(p)).toBeUndefined();
+  });
+
+  it('normalizes Windows-style backslash paths the same way', () => {
+    expect(classifySuspectedArtifact('decompiled\\Foo.class')).toBeTruthy();
   });
 });

@@ -99,6 +99,8 @@ export type FileChange = {
   additions?: number;
   deletions?: number;
   protectedPathViolation: boolean;
+  /** DC-V2-03: conservative heuristic only (new files, never modified source); never auto-acted on. */
+  suspectedArtifact?: { reason: string };
 };
 
 export type RunChanges = {

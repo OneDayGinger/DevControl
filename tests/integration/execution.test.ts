@@ -243,13 +243,21 @@ describe('ExecutionService lifecycle', () => {
       .map((e) => (e.payload as { text: string }).text);
     expect(texts.filter((t) => t === 'before')).toHaveLength(1); // duplicate dropped
     expect(texts).toContain('분할된 UTF-8 메시지 — 한글과 emoji 🚀 테스트');
-    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-01 preflight, the
-    // DC-V2-02 guard status and the Phase 5 boundary attestation; no per-tick events)
+    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-03 artifact-root
+    // reservation/summary, the DC-V2-01 preflight, the DC-V2-02 guard status and the Phase 5
+    // boundary attestation; no per-tick events)
     expect(
       events
         .filter((e) => e.type === 'CLAUDE_SYSTEM')
         .map((e) => (e.payload as { subtype?: string }).subtype),
-    ).toEqual(['run_preflight', 'pretool_guard', 'execution_boundary', 'pretool_guard']);
+    ).toEqual([
+      'run_artifacts',
+      'run_preflight',
+      'pretool_guard',
+      'execution_boundary',
+      'pretool_guard',
+      'run_artifacts_summary',
+    ]);
     expect(
       (events.at(-1)?.payload as { stream: { thinkingTokenTicks: number } }).stream.thinkingTokenTicks,
     ).toBe(50);

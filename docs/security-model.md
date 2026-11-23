@@ -30,6 +30,17 @@ CLI ───────────── Bearer 토큰 (data/daemon.json, 소
 - 이 PC(Windows, Docker 없음)에서 ISOLATED는 **검증되지 않았습니다.** 테스트는 `tests/fixtures/isolation.ts`의 시뮬레이션
   경계로 staging 파이프라인만 검증하며, OS 수준 격리를 증명하지 않습니다.
 
+## 2.1 진단 Artifact 격리 (DC-V2-03)
+
+- 각 Run은 `<dataDir>/run-artifacts/<runId>/`를 예약합니다. worktree/`.git` 밖, Run ID 단위로 완전히 분리되고
+  경로 순회(`..`)·심볼릭 링크/정션·외부 경로·쓰기 실패는 거부/보고되며, 파일 수·총 크기 한도를 넘으면
+  `ARTIFACT_LIMIT_EXCEEDED`로 표시됩니다(`src/isolation/run-artifacts.ts`).
+- **Claude Code의 그 경로 쓰기 권한은 항상 `NOT_AVAILABLE`입니다.** 이를 가능하게 하는 별도 실행 도구나 확장된
+  Bash 권한이 없기 때문이며, Run 프롬프트는 이 사실을 그대로 전달합니다 — 실제로 없는 권한을 있다고 주장하지 않습니다.
+- Worktree 안에서 발견된, 조사/디컴파일/덤프성 신규 파일은 보수적 휴리스틱(확장자·디렉터리명 완전일치)으로
+  `SUSPECTED_ARTIFACT`로 표시됩니다. 자동 삭제·이동·무시는 하지 않고, Git 변경 목록과 Run 이벤트에 그대로
+  보이며 사람이 판단합니다. 수정된 기존 소스 파일은 절대 artifact로 재분류하지 않습니다(`ADDED`만 검사).
+
 ## 3. 비밀
 
 | 비밀                                      | 통제                                                                                                               |

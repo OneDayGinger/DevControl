@@ -138,6 +138,60 @@ export function matchesAny(file: string, patterns: string[]): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Suspected diagnostic artifacts (DC-V2-03)
+// ---------------------------------------------------------------------------
+
+/**
+ * Extensions that are overwhelmingly investigation/build byproducts, never hand-written source.
+ * Deliberately narrow: generic binary extensions (.bin, .png, ...) are never included here, so a
+ * real asset a task is meant to add is never mistaken for a scratch artifact.
+ */
+const DIAGNOSTIC_EXTENSIONS = new Set([
+  '.class',
+  '.jar',
+  '.dex',
+  '.aar',
+  '.apk',
+  '.aab',
+  '.war',
+  '.smali',
+  '.heapdump',
+  '.hprof',
+]);
+
+/** Directory name (an exact path segment, not a substring) that is conventionally scratch/output. */
+const DIAGNOSTIC_DIR_SEGMENTS = new Set([
+  'decompiled',
+  'decompile',
+  'decompiler-output',
+  'jadx-output',
+  'api-dump',
+  'api-dumps',
+  'apidump',
+  'investigation',
+  'scratch',
+]);
+
+/**
+ * Conservative, deterministic heuristic for a *newly added* file that looks like a diagnostic
+ * byproduct (decompiled class, extracted JAR, API dump, temporary Gradle experiment) rather than
+ * a deliverable source change. Only ever called for ADDED files: a file that already existed, or
+ * one Claude merely edited, is never reclassified as an artifact by this function. Returns the
+ * reason string, or undefined when nothing in the path looks like an artifact.
+ */
+export function classifySuspectedArtifact(relPath: string): string | undefined {
+  const normalized = relPath.replace(/\\/g, '/');
+  const segments = normalized.split('/');
+  const name = segments[segments.length - 1] ?? '';
+  const ext = path.extname(name).toLowerCase();
+  if (DIAGNOSTIC_EXTENSIONS.has(ext)) return `new file with a diagnostic/build-byproduct extension "${ext}"`;
+  const dirSegments = segments.slice(0, -1).map((s) => s.toLowerCase());
+  const hit = dirSegments.find((s) => DIAGNOSTIC_DIR_SEGMENTS.has(s));
+  if (hit) return `new file under a conventionally scratch/investigation directory ("${hit}")`;
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
 // Change collection
 // ---------------------------------------------------------------------------
 
@@ -217,6 +271,7 @@ export async function collectChanges(
         file = parts[++i] as string;
       } else file = parts[++i] as string;
       const stat = stats.get(file);
+      const artifactReason = kind === 'ADDED' ? classifySuspectedArtifact(file) : undefined;
       files.push({
         path: file,
         ...(oldPath ? { oldPath } : {}),
@@ -225,6 +280,7 @@ export async function collectChanges(
         ...(stat && !stat.binary ? { additions: stat.additions, deletions: stat.deletions } : {}),
         protectedPathViolation:
           matchesAny(file, protectedPaths) || (oldPath !== undefined && matchesAny(oldPath, protectedPaths)),
+        ...(artifactReason ? { suspectedArtifact: { reason: artifactReason } } : {}),
       });
     }
 

@@ -6,6 +6,7 @@ import { RUN_EVENT_TYPES, type RunEvent } from '../domain/event.js';
 import { isTerminalRunStatus, type Run } from '../domain/run.js';
 import { TASK_STATUSES, type TaskStatus } from '../domain/task.js';
 import { importTasks, syncProjects } from '../services/project-service.js';
+import { previewResume } from '../services/resume.js';
 import { TaskService } from '../services/task-service.js';
 import { Store } from '../storage/store.js';
 import { ensureUiSecret } from '../ui/secret.js';
@@ -24,6 +25,7 @@ import { registerSecretsFromEnv } from '../util/redact.js';
 import {
   formatChange,
   formatEvent,
+  formatResumePreview,
   formatRun,
   formatTask,
   RUN_HEADERS,
@@ -359,6 +361,43 @@ export function createProgram(ctx: Context): Command {
       }[res.result];
       ctx.out(msg ?? res.result);
     });
+  run
+    .command('resume')
+    .description(
+      'Resume a terminal run (FAILED/TIMED_OUT/INTERRUPTED) from an immutable checkpoint of its ' +
+        'worktree: a new run and new worktree, original run/worktree/main untouched',
+    )
+    .argument('<run>', 'run id (or unique prefix) to resume')
+    .option('--dry-run', 'preview only — no commits, refs, runs or worktrees are created (no daemon needed)')
+    .option('--confirm', 'create the checkpoint and start a new run from it (requires the daemon)')
+    .option('-f, --follow', 'with --confirm: stream events until the new run ends')
+    .option('--no-autostart', 'fail instead of starting the daemon when it is not running')
+    .option('--json', 'JSON output')
+    .action(
+      async (
+        ref: string,
+        opts: { dryRun?: boolean; confirm?: boolean; follow?: boolean; autostart: boolean; json?: boolean },
+      ) => {
+        if (Boolean(opts.dryRun) === Boolean(opts.confirm)) {
+          throw new ValidationError('specify exactly one of --dry-run or --confirm');
+        }
+        const source = ctx.store.runs.resolve(ref);
+        if (opts.dryRun) {
+          const task = ctx.store.tasks.get(source.projectId, source.taskId);
+          const project = loadProjectConfig(ctx.config, source.projectId);
+          const preview = await previewResume(ctx.store, project, source, task);
+          if (opts.json) return ctx.json({ preview });
+          return ctx.out(formatResumePreview(preview));
+        }
+        const client = await ctx.daemon(opts.autostart);
+        const { run: started } = await client.request<{ run: Run }>('POST', `/runs/${source.id}/resume`, {
+          confirm: true,
+        });
+        if (opts.json && !opts.follow) return ctx.json({ run: started });
+        if (!opts.json) ctx.out(`Run resumed: ${started.id} (from ${source.id})`);
+        if (opts.follow) await followLogs(ctx, started.id, { json: opts.json ?? false, after: 0 });
+      },
+    );
   run
     .command('diff')
     .description('Show the file changes recorded for a run')

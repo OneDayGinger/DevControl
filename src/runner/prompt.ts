@@ -10,7 +10,12 @@ export type PromptContext = {
   permissionGuidance?: string;
   /** Phase 4 rework: candidate this worktree starts from and validated fix requests. */
   rework?: { candidateCommit: string; fixInstruction: string; instructionHash: string };
+  /** DC-V2-04: a brief factual handoff when this run resumes a terminal run's checkpoint. */
+  resume?: { sourceRunId: string; sourceStatus: string; checkpointCommit: string; changedFiles: string[] };
 };
+
+/** Strips control characters so untrusted file paths/text can never inject prompt structure. */
+const sanitizeForPrompt = (s: string): string => s.replace(/[\r\n\t]+/g, ' ').slice(0, 300);
 
 /**
  * The message handed to Claude on stdin: fixed operating rules followed by the approved
@@ -50,6 +55,21 @@ export function buildPrompt(ctx: PromptContext): string {
       '<review-findings>',
       ctx.rework.fixInstruction.trimEnd(),
       '</review-findings>',
+      '',
+    );
+  }
+  if (ctx.resume) {
+    const MAX_LISTED = 50;
+    const files = ctx.resume.changedFiles.slice(0, MAX_LISTED).map(sanitizeForPrompt);
+    const more = ctx.resume.changedFiles.length - files.length;
+    rules.push(
+      '[Resumed run — the worktree already contains prior work] This is a fresh Claude process; the ' +
+        `previous Claude session (DevControl run ${sanitizeForPrompt(ctx.resume.sourceRunId)}) was NOT resumed — ` +
+        `only its file changes were carried forward. That run ended as ${sanitizeForPrompt(ctx.resume.sourceStatus)}. ` +
+        `Your worktree already reflects its committed and uncommitted changes, captured as checkpoint commit ` +
+        `${ctx.resume.checkpointCommit}.`,
+      `Files that run changed (${ctx.resume.changedFiles.length}): ${files.join(', ') || '(none — this checkpoint is identical to the base commit)'}${more > 0 ? `, and ${more} more` : ''}.`,
+      'Verify this existing work yourself before continuing or declaring it done — do not assume it is correct, complete, or safe.',
       '',
     );
   }

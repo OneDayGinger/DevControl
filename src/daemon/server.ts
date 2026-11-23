@@ -188,6 +188,13 @@ const DisableBody = z
   })
   .strict();
 const ChecksBody = z.object({ actor: z.enum(['dashboard', 'api']).default('api') }).strict();
+const ResumeBody = z
+  .object({
+    /** Explicit human confirmation; a dry-run preview never reaches this route. */
+    confirm: z.literal(true, { error: 'confirm: true is required (explicit human confirmation)' }),
+    actor: ActorSchema,
+  })
+  .strict();
 const TaskPreviewBody = z
   .object({
     kind: z.enum(['ASK', 'PROPOSE']),
@@ -568,6 +575,14 @@ export class Daemon {
       }),
       route('POST', '/runs/:id/stop', async ({ send, params }) => {
         send(202, await this.service.stopRun(params.id as string));
+      }),
+      // DC-V2-04: explicit checkpoint-based resume. Preview (--dry-run) stays entirely local to
+      // the CLI (store + git reads only, no daemon required); only the confirmed resume needs
+      // the daemon, since it creates a worktree and spawns Claude like `run start` does.
+      route('POST', '/runs/:id/resume', async ({ send, params, req }) => {
+        const body = parseBody(ResumeBody, await readJson(req));
+        const run = await this.service.resumeRun(params.id as string, { confirmedBy: body.actor });
+        send(201, { run });
       }),
       route('POST', '/shutdown', ({ send }) => {
         send(202, { ok: true });

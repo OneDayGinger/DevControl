@@ -5,6 +5,7 @@ import { OperatorActionRepository } from './operator-action-repository.js';
 import { ReviewRepository } from './review-repository.js';
 import { AutomationRepository } from './automation-repository.js';
 import { OperationsRepository } from './operations-repository.js';
+import { ResumeRepository } from './resume-repository.js';
 import { RunRepository } from './run-repository.js';
 import { ProjectRepository, TaskRepository } from './task-repository.js';
 
@@ -18,6 +19,7 @@ export class Store {
   readonly reviews: ReviewRepository;
   readonly automation: AutomationRepository;
   readonly operations: OperationsRepository;
+  readonly resumes: ResumeRepository;
 
   constructor(
     readonly db: DB,
@@ -31,6 +33,7 @@ export class Store {
     this.reviews = new ReviewRepository(db, clock);
     this.automation = new AutomationRepository(db, clock);
     this.operations = new OperationsRepository(db, clock);
+    this.resumes = new ResumeRepository(db, clock);
   }
 
   static open(dbPath: string, options: OpenOptions & { clock?: Clock } = {}): Store {

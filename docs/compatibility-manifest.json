@@ -46,6 +46,7 @@
     "POST /api/reviews/:id/cancel",
     "POST /api/runs",
     "POST /api/runs/:id/checks",
+    "POST /api/runs/:id/resume",
     "POST /api/runs/:id/reviews",
     "POST /api/runs/:id/stop",
     "POST /api/shutdown",
@@ -151,6 +152,7 @@
     "run diff",
     "run list",
     "run logs",
+    "run resume",
     "run show",
     "run start",
     "run status",
@@ -174,11 +176,19 @@
   "migrations": [
     {
       "version": 1,
-      "tables": ["events", "projects", "run_changes", "runs", "tasks"]
+      "tables": [
+        "events",
+        "projects",
+        "run_changes",
+        "runs",
+        "tasks"
+      ]
     },
     {
       "version": 2,
-      "tables": ["operator_actions"]
+      "tables": [
+        "operator_actions"
+      ]
     },
     {
       "version": 3,
@@ -217,6 +227,12 @@
         "operations_incident_resolutions",
         "operations_incidents",
         "run_processes"
+      ]
+    },
+    {
+      "version": 6,
+      "tables": [
+        "run_resumes"
       ]
     }
   ],

@@ -1,6 +1,7 @@
 import type { RunEvent } from '../domain/event.js';
 import type { FileChange, Run } from '../domain/run.js';
 import type { Task } from '../domain/task.js';
+import type { ResumePreview } from '../services/resume.js';
 
 export function table(headers: string[], rows: string[][]): string {
   if (rows.length === 0) return '';
@@ -112,6 +113,31 @@ export function formatRun(run: Run, task: Task | undefined, changes: FileChange[
   } else {
     lines.push('Files changed: (not collected)');
   }
+  return lines.join('\n') + '\n';
+}
+
+export function formatResumePreview(p: ResumePreview): string {
+  const lines = [
+    `Source run:    ${p.sourceRunId} (${p.sourceStatus})`,
+    `Task:          ${p.projectId}/${p.taskId}`,
+    `Spec hash:     ${p.taskSpecHash}${p.currentTaskSpecHash && p.currentTaskSpecHash !== p.taskSpecHash ? '  (task spec has changed since — resume refused)' : ''}`,
+    `Base commit:   ${p.baseCommit ?? '-'}`,
+    `Worktree:      ${p.worktreePath ?? '-'} (${p.worktreeExists ? 'present' : 'MISSING'})`,
+    `HEAD now:      ${p.headCommit ?? '-'}${p.commitsAheadOfBase ? ` (${p.commitsAheadOfBase} commit(s) ahead of base)` : ''}`,
+    `Changes:       ${p.filesChanged} file(s) vs. base; staged ${p.staged}, unstaged ${p.unstaged}, untracked ${p.untracked}`,
+    `Checkpoint:    would write ${p.plannedRefName}`,
+  ];
+  if (p.alreadyResumed) lines.push(`Already resumed as run ${p.alreadyResumed.newRunId}`);
+  if (p.driftDetected) lines.push('Drift:         worktree changed since the run finished');
+  if (p.policyViolations.length) lines.push(`Policy:        ${p.policyViolations.join('; ')}`);
+  if (p.protectedPathViolations.length)
+    lines.push(`Protected paths touched by the source run: ${p.protectedPathViolations.join(', ')}`);
+  if (p.scopeViolations.length) lines.push(`Outside task scopePaths: ${p.scopeViolations.join(', ')}`);
+  lines.push(
+    p.eligible
+      ? 'Eligible:      yes — `devcontrol run resume ' + p.sourceRunId + ' --confirm` will start a new run from this checkpoint'
+      : `Eligible:      no\nBlockers:\n${p.blockers.map((b) => `  - ${b}`).join('\n')}`,
+  );
   return lines.join('\n') + '\n';
 }
 

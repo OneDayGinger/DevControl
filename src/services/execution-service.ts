@@ -37,6 +37,8 @@ import {
   revParse,
   statusPorcelain,
 } from '../git/git.js';
+import { SnapshotError } from '../automation/candidates.js';
+import { createResumeCheckpoint } from '../git/checkpoint.js';
 import { hashSpec, normalizeSpec } from '../parser/markdown-task.js';
 import type { ClaudeAdapter, ClaudeExit, ClaudeProcess } from '../runner/claude-adapter.js';
 import { protectedPathRules } from '../runner/claude-adapter.js';
@@ -58,6 +60,7 @@ import type { Logger } from '../util/logger.js';
 import { redactString } from '../util/redact.js';
 import { isoNow, type Clock, systemClock } from '../util/time.js';
 import { loadProjectConfig, syncProjects } from './project-service.js';
+import { previewResume as previewResumeReport, type ResumePreview } from './resume.js';
 
 export type ExecutionServiceDeps = {
   store: Store;
@@ -94,6 +97,20 @@ export type StartRunRequest = {
   maxTurns?: number;
   /** Phase 4: rework context appended to the prompt below the spec. */
   rework?: { candidateCommit: string; fixInstruction: string; instructionHash: string };
+  /**
+   * DC-V2-04: set only by `ExecutionService.resumeRun`. Links the new run to the terminal run
+   * it resumes and its immutable checkpoint, recorded atomically with run creation (the
+   * `run_resumes.source_run_id` unique constraint is what stops two resumes of the same run).
+   */
+  resumeOf?: {
+    sourceRunId: string;
+    sourceStatus: string;
+    checkpointCommit: string;
+    checkpointTree: string;
+    refName: string;
+    changedFiles: string[];
+    confirmedBy: string;
+  };
 };
 export type StopRunResult = { run: Run; result: 'stopping' | 'already-stopping' | 'already-finished' };
 
@@ -195,6 +212,21 @@ export class ExecutionService {
         timeoutSeconds,
       });
       this.store.tasks.setStatus(task.projectId, task.id, 'IN_PROGRESS');
+      // DC-V2-04: the resume link is recorded in the SAME transaction as the run row, so the
+      // `run_resumes.source_run_id` unique constraint either commits both together or rolls
+      // both back — a racing or retried resume of the same source run can never create a
+      // second run.
+      if (req.resumeOf) {
+        this.store.resumes.record({
+          sourceRunId: req.resumeOf.sourceRunId,
+          newRunId: created.id,
+          checkpointCommit: req.resumeOf.checkpointCommit,
+          checkpointTree: req.resumeOf.checkpointTree,
+          refName: req.resumeOf.refName,
+          filesChanged: req.resumeOf.changedFiles.length,
+          confirmedBy: req.resumeOf.confirmedBy,
+        });
+      }
       return created;
     });
 
@@ -269,6 +301,79 @@ export class ExecutionService {
 
   activeRunIds(): string[] {
     return [...this.active.keys()];
+  }
+
+  // -------------------------------------------------------------------------
+  // Resume (DC-V2-04): explicit checkpoint-based resume of a terminal run.
+  // -------------------------------------------------------------------------
+
+  /** Side-effect-free report for `devcontrol run resume --dry-run`. */
+  async previewResume(ref: string): Promise<ResumePreview> {
+    if (!this.deps.loadProject) syncProjects(this.store, this.deps.config);
+    const run = this.store.runs.resolve(ref);
+    const task = this.store.tasks.get(run.projectId, run.taskId);
+    const project = this.projectConfig(run.projectId);
+    return previewResumeReport(this.store, project, run, task);
+  }
+
+  /**
+   * Validates eligibility, snapshots the source run's worktree into an immutable checkpoint
+   * commit, then starts exactly one new run from it. The source run, its worktree and events
+   * are never touched. Idempotent: a repeated or racing call for the same source run never
+   * starts a second Claude process — it returns the run that already won (see the
+   * `run_resumes.source_run_id` unique constraint in `startRun`).
+   */
+  async resumeRun(ref: string, opts: { confirmedBy: string }): Promise<Run> {
+    if (!this.deps.loadProject) syncProjects(this.store, this.deps.config);
+    const source = this.store.runs.resolve(ref);
+    const already = this.store.resumes.bySourceRun(source.id);
+    if (already) return this.store.runs.require(already.newRunId);
+
+    const task = this.store.tasks.get(source.projectId, source.taskId);
+    const project = this.projectConfig(source.projectId);
+    const preview = await previewResumeReport(this.store, project, source, task);
+    if (!preview.eligible) {
+      throw new ConflictError(`Run ${source.id} cannot be resumed: ${preview.blockers.join('; ')}`, {
+        blockers: preview.blockers,
+      });
+    }
+
+    let checkpoint;
+    try {
+      checkpoint = await createResumeCheckpoint(this.store, { run: source, project });
+    } catch (err) {
+      if (err instanceof SnapshotError) {
+        throw new ConflictError(`Run ${source.id} cannot be resumed: ${err.message}`, { reason: err.reason });
+      }
+      throw err;
+    }
+    const changedFiles = (this.store.runs.getChanges(source.id)?.files ?? []).map((f) => f.path);
+
+    try {
+      return this.startRun({
+        task: `${source.projectId}/${source.taskId}`,
+        projectId: source.projectId,
+        origin: 'manual',
+        baseCommit: checkpoint.checkpointCommit,
+        resumeOf: {
+          sourceRunId: source.id,
+          sourceStatus: source.status,
+          checkpointCommit: checkpoint.checkpointCommit,
+          checkpointTree: checkpoint.treeHash,
+          refName: checkpoint.refName,
+          changedFiles,
+          confirmedBy: opts.confirmedBy,
+        },
+      });
+    } catch (err) {
+      // Lost a race against another resume of the same source run: replay its result instead
+      // of starting a second Claude process (the unique constraint fired inside startRun).
+      if (err instanceof ConflictError) {
+        const row = this.store.resumes.bySourceRun(source.id);
+        if (row) return this.store.runs.require(row.newRunId);
+      }
+      throw err;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -660,6 +765,14 @@ export class ExecutionService {
           protectedPaths: project.protectedPaths,
           permissionGuidance: [buildPermissionGuidance(runPreflight), buildArtifactGuidance(artifactRoot)].join('\n\n'),
           rework: req.rework,
+          resume: req.resumeOf
+            ? {
+                sourceRunId: req.resumeOf.sourceRunId,
+                sourceStatus: req.resumeOf.sourceStatus,
+                checkpointCommit: req.resumeOf.checkpointCommit,
+                changedFiles: req.resumeOf.changedFiles,
+              }
+            : undefined,
         }),
         model: project.claude.model,
         permissionMode: project.claude.permissionMode,

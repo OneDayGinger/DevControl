@@ -490,6 +490,22 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER run_processes_no_update BEFORE UPDATE ON run_processes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   CREATE TRIGGER run_processes_no_delete BEFORE DELETE ON run_processes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  /* 6: DC-V2-04 explicit checkpoint-based resume (additive only). */ `
+  CREATE TABLE run_resumes (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_run_id      TEXT NOT NULL UNIQUE REFERENCES runs(id),
+    new_run_id         TEXT NOT NULL UNIQUE REFERENCES runs(id),
+    checkpoint_commit  TEXT NOT NULL,
+    checkpoint_tree    TEXT NOT NULL,
+    ref_name           TEXT NOT NULL UNIQUE,
+    files_changed      INTEGER NOT NULL,
+    confirmed_by       TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+  );
+  CREATE INDEX run_resumes_by_new_run ON run_resumes(new_run_id);
+  CREATE TRIGGER run_resumes_no_update BEFORE UPDATE ON run_resumes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER run_resumes_no_delete BEFORE DELETE ON run_resumes BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

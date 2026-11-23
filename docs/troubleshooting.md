@@ -29,3 +29,28 @@
 - **`MAINTENANCE` 409**: 백업 중입니다. 몇 초 뒤 다시 시도.
 - **복원이 `.restoring-` 때문에 거부**: 이전 복원이 중단됨. 폴더를 확인하고 직접 삭제 후 재시도.
 - **worktree를 지울 수 없음**: preview의 이유(활성/미승격/중단된 Run/다른 곳에 없는 변경)를 해결하세요. 강제 삭제 기능은 없습니다.
+- **Run이 `error_max_turns`나 네트워크 끊김으로 완료 직전에 `TIMED_OUT`/`INTERRUPTED`/`FAILED`로 끝났지만 쓸만한 변경이 있음**: `devcontrol run start`로 다시 시작하면 깨끗한 worktree가 새로 만들어져 기존 변경이 사라집니다. 대신 `devcontrol run resume <run-id>`를 사용하세요 (아래 참고). 원본 Run/worktree/main은 그대로 남습니다.
+
+## 막힌 Run 복구: `devcontrol run resume`
+
+터미널 상태(`FAILED`, `TIMED_OUT`, `INTERRUPTED`)로 끝난 Run의 worktree에 쓸만한 변경이 있을 때, 그 변경을 잃지 않고 새 Run으로 이어가는 명시적인 방법입니다. Git 체크포인트 커밋 하나(`refs/devcontrol/resume/<run-id>`)를 만들어 그 지점에서 새 Run과 새 worktree를 시작합니다 — 원본 Run의 상태·증거·worktree, 그리고 `main`은 전혀 건드리지 않습니다. 백그라운드 재시도나 자동 Git 승격은 없습니다.
+
+1. **미리보기 (부작용 없음, 데몬 불필요)**
+
+   ```
+   devcontrol run resume <run-id> --dry-run
+   ```
+
+   원본 Run 상태, task/스펙 해시, base/HEAD, worktree 존재 여부, staged/unstaged/untracked/커밋된 변경, scope/protected-path 위반, 체크포인트 계획, 막는 이유(blocker)를 보여줍니다. 커밋·ref·Run·worktree를 전혀 만들지 않습니다.
+
+2. **명시적 재개 (데몬 필요)**
+
+   ```
+   devcontrol run resume <run-id> --confirm [--follow]
+   ```
+
+   자격 조건(원본 상태가 `FAILED`/`TIMED_OUT`/`INTERRUPTED`, worktree 존재, 스펙 변경 없음, 보호 경로·시크릿·심볼릭 링크·용량 위반 없음, 아직 재개되지 않음)을 데몬이 검증한 뒤에만 정확히 하나의 새 Run을 시작합니다. 레이스나 중복 요청은 같은 결과를 돌려줄 뿐, 두 번째 Claude 프로세스를 띄우지 않습니다 (`run_resumes.source_run_id` 유일성 제약).
+
+   재개된 Run은 **새 Claude 프로세스**입니다. 기존 세션을 이어가는 것이 아니며, 프롬프트에 "이전 Run 상태와 변경된 파일 목록"만 사실 그대로 전달합니다. 성공 여부는 독립적으로 검증해야 하며, 재개 자체가 코드 품질을 승인하지 않습니다.
+
+`run start`는 그대로 깨끗한 worktree에서 시작하는 동작을 유지합니다. 변경이 전혀 없는 Run은 `--dry-run`에서 "filesChanged: 0"으로 명확히 표시되며, 숨기거나 변경이 있는 것처럼 보이지 않습니다.

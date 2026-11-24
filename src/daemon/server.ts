@@ -36,6 +36,7 @@ import { DEVCONTROL_VERSION } from '../util/version.js';
 import { AUTOMATION_MODES, PLAN_STATUSES } from '../automation/domain.js';
 import { loadSupervisorConfig, supervisorEnv, type SupervisorConfig } from '../supervisor/config.js';
 import type { FakeSupervisorAdapter } from '../supervisor/fake-adapter.js';
+import { ProjectChatService } from '../supervisor/project-chat-service.js';
 import { ReviewService } from '../supervisor/review-service.js';
 
 /** v2 = v1 + task detail/decisions, SSE, changes, per-file diff, UI summary. v1 routes are unchanged. */
@@ -210,6 +211,8 @@ const TaskPreviewBody = z
     text: z.string().min(1).max(1000),
   })
   .strict();
+const ChatPreviewBody = z.object({ text: z.string().min(1).max(1000) }).strict();
+const ChatSendBody = SubmitBody.extend({ text: z.string().min(1).max(1000) }).strict();
 
 const statusFor = (err: DevControlError): number =>
   ({ NOT_FOUND: 404, VALIDATION_ERROR: 400, CONFLICT: 409, INVALID_TRANSITION: 409 })[err.code as string] ??
@@ -263,6 +266,7 @@ export class Daemon {
   readonly tasks: TaskService;
   readonly queries: QueryService;
   readonly reviews: ReviewService;
+  readonly projectChat: ProjectChatService;
   readonly automation: AutomationCoordinator;
   readonly ops: OperationsService;
   readonly boundary: ExecutionBoundary;
@@ -311,6 +315,17 @@ export class Daemon {
       openaiFetch: opts.openaiFetch,
       openaiTimeoutMs: opts.openaiTimeoutMs,
       fake: opts.fakeSupervisor,
+    });
+    this.projectChat = new ProjectChatService({
+      failpoints: opts.failpoints,
+      store: this.store,
+      config: opts.config,
+      supervisor,
+      loadProject: (id) => loadProjectConfig(opts.config, id),
+      logger: this.log,
+      openaiFetch: opts.openaiFetch,
+      openaiTimeoutMs: opts.openaiTimeoutMs,
+      fake: this.reviews.fake,
     });
     this.automation = new AutomationCoordinator({
       store: this.store,
@@ -388,6 +403,7 @@ export class Daemon {
         });
       const recovered = await daemon.service.recoverInterruptedRuns();
       const failedReviews = daemon.reviews.recover();
+      const failedChats = daemon.projectChat.recover();
       const pausedPlans = daemon.automation.recover();
       await reconcileOnStartup({
         store: daemon.store,
@@ -400,6 +416,7 @@ export class Daemon {
       if (pausedPlans.length)
         daemon.log.warn('paused automation plans after restart', { count: pausedPlans.length });
       if (failedReviews) daemon.log.warn('marked interrupted supervisor requests', { count: failedReviews });
+      if (failedChats) daemon.log.warn('marked interrupted project chat requests', { count: failedChats });
       if (recovered.length) daemon.log.warn('marked interrupted runs', { runs: recovered.map((r) => r.id) });
       await daemon.listen(opts.port ?? opts.config.port);
       writeDaemonInfo(opts.config, daemon.info());
@@ -459,6 +476,7 @@ export class Daemon {
       this.automation.close(); // first: interrupted runs must not advance plans during shutdown
       await this.service.shutdown();
       this.reviews.close();
+      this.projectChat.close();
       await new Promise<void>((resolve) => {
         if (!this.server) return resolve();
         this.server.close(() => resolve());
@@ -829,6 +847,22 @@ export class Daemon {
       route('POST', '/tasks/:id/supervisor/plan-drafts', async ({ send, params, req }) => {
         const body = parseBody(SubmitBody.extend({ project: z.string().optional(), runId: z.string().optional(), request: z.string().min(1).max(1000) }), await readJson(req));
         const { request, created } = await this.reviews.propose(params.id as string, body.project, body.runId, body.request, body);
+        send(created ? 202 : 200, { request, created });
+      }),
+
+      // ---- DC-V2-06: project-scoped GPT chat (Task optional; never fabricates an answer) ----
+      route('GET', '/projects/:id/chat', ({ send, params, q }) => {
+        loadProjectConfig(this.opts.config, params.id as string); // throws NotFoundError (404) if the project does not exist
+        send(200, this.projectChat.thread(params.id as string, intParam(q, 'limit', 200, 500)));
+      }),
+      route('POST', '/projects/:id/chat/preview', async ({ send, params, req }) => {
+        const body = parseBody(ChatPreviewBody, await readJson(req));
+        send(200, await this.projectChat.preview(params.id as string, body.text));
+      }),
+      route('POST', '/projects/:id/chat/messages', async ({ send, params, req }) => {
+        const body = parseBody(ChatSendBody, await readJson(req));
+        this.ops.assertNotMaintenance('GPT requests');
+        const { request, created } = await this.projectChat.send(params.id as string, body.text, body);
         send(created ? 202 : 200, { request, created });
       }),
     ];

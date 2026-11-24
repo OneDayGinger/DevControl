@@ -15,6 +15,7 @@
     "GET /api/ops/recovery/incidents",
     "GET /api/ops/worktrees",
     "GET /api/projects",
+    "GET /api/projects/:id/chat",
     "GET /api/reviews/:id",
     "GET /api/reviews/:id/evidence",
     "GET /api/runs",
@@ -44,6 +45,8 @@
     "POST /api/automation/plans/:id/stop-now",
     "POST /api/ops/backups",
     "POST /api/ops/backups/preview",
+    "POST /api/projects/:id/chat/messages",
+    "POST /api/projects/:id/chat/preview",
     "POST /api/reviews/:id/cancel",
     "POST /api/runs",
     "POST /api/runs/:id/checks",
@@ -76,6 +79,7 @@
     "GET ops/integrity",
     "GET ops/worktrees",
     "GET projects",
+    "GET projects/:id/chat",
     "GET reviews/:id",
     "GET reviews/:id/evidence",
     "GET runs",
@@ -105,6 +109,8 @@
     "POST automation/plans/:id/stop-now",
     "POST ops/backups",
     "POST ops/backups/preview",
+    "POST projects/:id/chat/messages",
+    "POST projects/:id/chat/preview",
     "POST reviews/:id/cancel",
     "POST runs",
     "POST runs/:id/checks",
@@ -245,6 +251,13 @@
       "tables": [
         "independent_verifications",
         "verification_checkpoints"
+      ]
+    },
+    {
+      "version": 8,
+      "tables": [
+        "project_chat_messages",
+        "project_chat_requests"
       ]
     }
   ],

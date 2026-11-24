@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense } from 'react';
 import type { ProjectDTO, RunDTO, SupervisorStatusDTO, TaskDTO, TaskDetailDTO } from '@core/api/contracts';
 import { AskPanel } from '@/components/supervisor/AskPanel';
+import { ProjectChatPanel } from '@/components/chat/ProjectChatPanel';
 import { useCsrf } from '@/components/session';
 import { SupervisorStatusCard } from '@/components/supervisor/SupervisorPanel';
 import { ProposalsPanel } from '@/components/chat/ProposalsPanel';
@@ -15,12 +16,14 @@ type ProjectsDTO = { projects: ProjectDTO[] };
 type TasksDTO = { tasks: TaskDTO[] };
 
 /**
- * Discoverable GPT chat: pick a project and task, see its real status (Claude Run, independent
- * verification, approval) read straight from the daemon, and optionally message GPT about it.
- * Loading this page — including switching project/task and the periodic status refresh — never
- * calls OpenAI/Claude by itself; every model call here is the existing task-thread ASK/PROPOSE
- * flow, which still requires its own explicit preview + confirm click and is subject to the same
- * budget/kill-switch checks as the rest of the Supervisor UI.
+ * Discoverable GPT chat: pick a project (Task optional) and get a real, persisted project-scoped
+ * conversation (`ProjectChatPanel`), plus the project's real status (Claude Run, independent
+ * verification, approval) read straight from the daemon. Selecting a Task additionally shows its
+ * Run management and the existing Task-scoped ASK/PROPOSE thread (`AskPanel`) as a separate
+ * section. Loading this page — including switching project/task and the periodic status refresh
+ * — never calls OpenAI/Claude by itself; every model call requires its own explicit preview +
+ * confirm click and is subject to the same budget/kill-switch checks as the rest of the
+ * Supervisor UI.
  */
 function ChatView() {
   const router = useRouter();
@@ -106,8 +109,10 @@ function ChatView() {
             <Status loading={status.loading} error={status.error} />
           )}
 
+          <ProjectChatPanel projectId={projectId} />
+
           {!taskId ? (
-            <Empty>작업을 선택하면 해당 작업의 대화·Run 상태·독립 검증을 볼 수 있습니다.</Empty>
+            <Empty>작업을 선택하면 해당 작업의 Run 상태·독립 검증·질문/변경 초안 기록도 볼 수 있습니다.</Empty>
           ) : (
             <>
               <Status error={taskDetail.error} />

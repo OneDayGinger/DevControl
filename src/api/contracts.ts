@@ -326,6 +326,37 @@ export const EvidenceResponse = z.looseObject({
   payload: z.unknown(),
 });
 
+// ---- DC-V2-06-CHAT: project-scoped GPT chat (Task optional; never fabricates an answer) ----
+export const CHAT_STATUSES = ['QUEUED', 'PREPARING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED'] as const;
+export const ChatRequestSchema = z.looseObject({
+  id: z.string(),
+  projectId: z.string(),
+  status: z.enum(CHAT_STATUSES),
+  blockReason: z.string().optional(),
+  blockDetail: z.string().optional(),
+  errorCode: z.string().optional(),
+  errorMessage: z.string().optional(),
+  model: z.string().optional(),
+  reservedUsd: z.number().optional(),
+  estimatedUsedUsd: z.number().optional(),
+  createdAt: z.string(),
+});
+export const ChatMessageSchema = z.looseObject({
+  role: z.enum(['human', 'assistant']),
+  content: z.string(),
+  createdAt: z.string(),
+});
+export const ProjectChatThreadResponse = z.looseObject({
+  projectId: z.string(),
+  messages: z.array(ChatMessageSchema),
+  requests: z.array(ChatRequestSchema),
+});
+export const SubmitChatMessageResponse = z.object({ request: ChatRequestSchema, created: z.boolean() });
+
+export type ChatRequestDTO = z.infer<typeof ChatRequestSchema>;
+export type ChatMessageDTO = z.infer<typeof ChatMessageSchema>;
+export type ProjectChatThreadDTO = z.infer<typeof ProjectChatThreadResponse>;
+
 // ---- DC-V2-06-UI: resume + independent verification, reachable from the dashboard ----
 
 /** POST /runs/:id/resume returns the same shape as starting a run (new run, or the existing resume if already done). */

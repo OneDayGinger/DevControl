@@ -76,8 +76,24 @@ export class FakeSupervisorAdapter implements SupervisorAdapter {
     if (mode === 'schema-error')
       return { ...base, status: 'completed', outputText: '{"verdict":"MAYBE","summary":1}' };
 
-    const out =
-      c.kind === 'REVIEW' ? this.review_(ev, mode) : c.kind === 'ASK' ? this.answer_(ev) : this.propose_(ev);
+    // Project-chat snapshots use <context> and a separate <human_message>, not Task <evidence>.
+    // Keep the fake provider useful for real UI/integration tests without pretending it is OpenAI.
+    const projectChatQuestion = /<human_message>\n([^\n]*)\n<\/human_message>/.exec(c.user);
+    let chatAnswer: ReturnType<FakeSupervisorAdapter['answer_']> | undefined;
+    if (c.kind === 'ASK' && projectChatQuestion) {
+      try {
+        const question: unknown = JSON.parse(projectChatQuestion[1] as string);
+        if (typeof question === 'string') {
+          chatAnswer = {
+            answer: `Fake project chat reply to: ${question.slice(0, 1000)}. Offline simulation; no OpenAI request was made.`,
+            evidenceRefs: ['project'],
+            limitations: ['fake provider: no real GPT response'],
+          };
+        }
+      } catch { /* fallback to the legacy fake ASK output */ }
+    }
+    const out = chatAnswer ??
+      (c.kind === 'REVIEW' ? this.review_(ev, mode) : c.kind === 'ASK' ? this.answer_(ev) : this.propose_(ev));
     return { ...base, status: 'completed', outputText: JSON.stringify(out) };
   }
 

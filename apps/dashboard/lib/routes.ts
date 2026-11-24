@@ -253,6 +253,28 @@ export const BFF_ROUTES: BffRoute[] = [
     actor: true,
     schema: C.SubmitTaskRequestResponse,
   },
+  // ---- DC-V2-06-CHAT: project-scoped GPT chat (Task optional; never fabricates an answer) ----
+  {
+    method: 'GET',
+    pattern: 'projects/:id/chat',
+    daemon: (p) => `/projects/${p.id}/chat`,
+    schema: C.ProjectChatThreadResponse,
+  },
+  {
+    method: 'POST',
+    pattern: 'projects/:id/chat/preview',
+    daemon: (p) => `/projects/${p.id}/chat/preview`,
+    body: ['text'],
+    schema: C.PreviewResponse,
+  },
+  {
+    method: 'POST',
+    pattern: 'projects/:id/chat/messages',
+    daemon: (p) => `/projects/${p.id}/chat/messages`,
+    body: ['text', ...SUBMIT],
+    actor: true,
+    schema: C.SubmitChatMessageResponse,
+  },
   // ---- v4: supervised automation (every gate is a human action; the BFF stamps the actor) ----
   {
     method: 'GET',

@@ -1,4 +1,5 @@
 import { type Clock, systemClock } from '../util/time.js';
+import { ChatRepository } from './chat-repository.js';
 import { immediate, openDatabase, type DB, type OpenOptions } from './database.js';
 import { EventRepository } from './event-repository.js';
 import { OperatorActionRepository } from './operator-action-repository.js';
@@ -22,6 +23,7 @@ export class Store {
   readonly operations: OperationsRepository;
   readonly resumes: ResumeRepository;
   readonly verifications: VerificationRepository;
+  readonly chat: ChatRepository;
 
   constructor(
     readonly db: DB,
@@ -37,6 +39,7 @@ export class Store {
     this.operations = new OperationsRepository(db, clock);
     this.resumes = new ResumeRepository(db, clock);
     this.verifications = new VerificationRepository(db, clock);
+    this.chat = new ChatRepository(db, clock);
   }
 
   static open(dbPath: string, options: OpenOptions & { clock?: Clock } = {}): Store {

@@ -552,6 +552,50 @@ export const MIGRATIONS: readonly string[] = [
       OR NEW.actor <> OLD.actor OR NEW.started_at <> OLD.started_at OR NEW.created_at <> OLD.created_at
     BEGIN SELECT RAISE(ABORT, 'invalid independent verification transition'); END;
   `,
+  /* 8: DC-V2-06 project-scoped GPT chat (additive only; independent of review_requests/review_snapshots
+     so their kind CHECK constraints — REVIEW/ASK/PROPOSE — stay untouched). Keyed by project only, so
+     it works with zero tasks. */ `
+  CREATE TABLE project_chat_requests (
+    id               TEXT PRIMARY KEY,
+    project_id       TEXT NOT NULL REFERENCES projects(id),
+    idempotency_key  TEXT NOT NULL UNIQUE,
+    manifest_hash    TEXT NOT NULL,
+    provider         TEXT NOT NULL,
+    mode             TEXT,
+    model            TEXT,
+    status           TEXT NOT NULL CHECK (status IN
+                       ('QUEUED','PREPARING','RUNNING','COMPLETED','FAILED','CANCELLED','BLOCKED')),
+    block_reason     TEXT,
+    block_detail     TEXT,
+    reservation_id   TEXT,
+    actor            TEXT NOT NULL,
+    human_input      TEXT,
+    provider_request_id TEXT,
+    reserved_usd     REAL,
+    estimated_used_usd REAL,
+    error_code       TEXT,
+    error_message    TEXT,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+  );
+  CREATE INDEX project_chat_requests_by_project ON project_chat_requests(project_id, created_at);
+  CREATE TRIGGER project_chat_requests_no_delete BEFORE DELETE ON project_chat_requests
+    BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+
+  CREATE TABLE project_chat_messages (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  TEXT NOT NULL REFERENCES projects(id),
+    request_id  TEXT REFERENCES project_chat_requests(id),
+    role        TEXT NOT NULL CHECK (role IN ('human','assistant')),
+    content     TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+  );
+  CREATE INDEX project_chat_messages_by_project ON project_chat_messages(project_id, id);
+  CREATE TRIGGER project_chat_messages_no_update BEFORE UPDATE ON project_chat_messages
+    BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER project_chat_messages_no_delete BEFORE DELETE ON project_chat_messages
+    BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

@@ -27,7 +27,7 @@ describe('compatibility manifest (P5-01)', () => {
     }
     for (const c of ['task import', 'run start', 'run stop', 'supervisor disable', 'automation activate', 'doctor', 'backup restore', 'recovery report', 'project handoff']) expect(current.cliCommands).toContain(c);
     expect(current.daemonRoutes.some((r) => /restore|merge|prune|kill/i.test(r))).toBe(false);
-    expect(current.migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(current.migrations.map((m) => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(current.gptPolicy.models).toEqual({ test: 'gpt-6-luna', operational: 'gpt-6.1-sol' });
     expect(current.gptPolicy).toMatchObject({ globalLifetimeUsd: 5.01, retries: 0, concurrency: 1 });
   }); // prettier-ignore

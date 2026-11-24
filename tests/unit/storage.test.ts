@@ -114,6 +114,35 @@ describe('Store', () => {
     expect(again.attempt).toBe(2);
   });
 
+  it('reserves two independent parallel slots transactionally and releases terminal reservations', () => {
+    for (const id of ['T-1', 'T-2', 'T-3']) store.tasks.importSpec(spec(id));
+    const start = (id: string, taskId: string, file: string) => store.runs.create({
+      id, projectId: 'demo', taskId, taskSpecHash: 'h', taskSpecContent: 'c', timeoutSeconds: 60,
+      parallelReservation: { baseCommit: 'a'.repeat(40), writes: [file], reads: [], maxBudgetUsd: 1, maxReservedBudgetUsd: 2 },
+    });
+    start('a', 'T-1', 'a.ts');
+    expect(() => start('conflict', 'T-2', 'A.ts')).toThrow(/scope conflict/);
+    expect(() => newRun('serial', 'T-2')).toThrowError(ConflictError);
+    start('b', 'T-2', 'b.ts');
+    expect(() => start('c', 'T-3', 'c.ts')).toThrow(/capacity/);
+    store.runs.transition('a', 'FAILED');
+    start('c', 'T-3', 'c.ts');
+    expect(store.runs.listActive('demo')).toHaveLength(2);
+  });
+
+  it('allows only one independent verification slot across runs', () => {
+    store.tasks.importSpec(spec('T-1'));
+    const first = newRun('first');
+    store.runs.transition(first.id, 'FAILED');
+    const second = newRun('second');
+    store.runs.transition(second.id, 'FAILED');
+    const start = (runId: string) => store.verifications.start({ id: `v-${runId}`, runId, fingerprint: 'fp', policyVersion: 'test', actor: 'test' });
+    const report = start(first.id);
+    expect(() => start(second.id)).toThrow(/slot busy/);
+    store.verifications.finish(report.id, { status: 'INCONCLUSIVE', endedAt: new Date().toISOString(), durationMs: 0 });
+    expect(start(second.id).status).toBe('RUNNING');
+  });
+
   it('records a terminal status only once', () => {
     store.tasks.importSpec(spec('T-1'));
     newRun('a');

@@ -13,6 +13,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../util/errors.js
 import { redactString } from '../util/redact.js';
 import { isoNow, type Clock, systemClock } from '../util/time.js';
 import { immediate, isUniqueViolation, type DB } from './database.js';
+import { admitParallel, type ParallelReservation } from '../runner/multiplexing.js';
 import type { EventRepository } from './event-repository.js';
 
 type RunRow = {
@@ -108,6 +109,7 @@ export type CreateRunInput = {
   taskSpecHash: string;
   taskSpecContent: string;
   timeoutSeconds: number;
+  parallelReservation?: ParallelReservation;
 };
 
 export type RunFilter = {
@@ -126,14 +128,25 @@ export class RunRepository {
   ) {}
 
   /**
-   * Inserts a CREATED run. The partial unique index guarantees at most one active run per
-   * project even if two daemons/requests race; the loser gets a ConflictError.
+   * Inserts a CREATED run with atomic admission. Legacy callers remain serial per project.
+   * Explicit parallel reservations are persisted before any worker starts.
    */
   create(input: CreateRunInput): Run {
     try {
       return immediate(this.db, () => {
         const active = this.listActive(input.projectId);
-        if (active.length > 0) throw activeConflict(input.projectId, active[0] as Run);
+        const reservations = this.db.prepare(`SELECT project_id, parallel_reservation FROM runs
+          WHERE status IN ('CREATED','STARTING','RUNNING','STOPPING')`).all() as { project_id: string; parallel_reservation: string | null }[];
+        if (input.parallelReservation) {
+          if (reservations.some(r => r.project_id !== input.projectId || r.parallel_reservation === null)) {
+            throw new ConflictError('Parallel mode requires exclusive project ownership of the worker pool');
+          }
+          if (active.some(r => r.taskId === input.taskId)) throw activeConflict(input.projectId, active[0] as Run);
+          admitParallel(input.parallelReservation, reservations.map(r => JSON.parse(r.parallel_reservation as string) as ParallelReservation));
+        } else {
+          if (active.length > 0) throw activeConflict(input.projectId, active[0] as Run);
+          if (reservations.some(r => r.parallel_reservation !== null)) throw new ConflictError('Parallel worker pool is active');
+        }
         const { next } = this.db
           .prepare<[string, string], { next: number }>(
             'SELECT COALESCE(MAX(attempt), 0) + 1 AS next FROM runs WHERE project_id = ? AND task_id = ?',
@@ -143,8 +156,8 @@ export class RunRepository {
         this.db
           .prepare(
             `INSERT INTO runs (id, project_id, task_id, attempt, task_spec_hash, task_spec_content, status,
-               timeout_seconds, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?)`,
+               timeout_seconds, created_at, updated_at, parallel_reservation)
+             VALUES (?, ?, ?, ?, ?, ?, 'CREATED', ?, ?, ?, ?)`,
           )
           .run(
             input.id,
@@ -156,6 +169,7 @@ export class RunRepository {
             input.timeoutSeconds,
             now,
             now,
+            input.parallelReservation ? JSON.stringify(input.parallelReservation) : null,
           );
         this.events.append(input.id, {
           type: 'RUN_CREATED',
@@ -165,12 +179,13 @@ export class RunRepository {
             attempt: next,
             taskSpecHash: input.taskSpecHash,
             timeoutSeconds: input.timeoutSeconds,
+            ...(input.parallelReservation ? { parallelReservation: input.parallelReservation } : {}),
           },
         });
         return this.require(input.id);
       });
     } catch (err) {
-      if (isUniqueViolation(err) && /runs\.project_id$/.test((err as Error).message)) {
+      if (isUniqueViolation(err) && /runs\.project_id, runs\.task_id$/.test((err as Error).message)) {
         const active = this.listActive(input.projectId)[0];
         throw active
           ? activeConflict(input.projectId, active)
@@ -178,6 +193,11 @@ export class RunRepository {
       }
       throw err;
     }
+  }
+
+  parallelReservation(runId: string): ParallelReservation | undefined {
+    const row = this.db.prepare('SELECT parallel_reservation FROM runs WHERE id = ?').get(runId) as { parallel_reservation: string | null } | undefined;
+    return row?.parallel_reservation ? JSON.parse(row.parallel_reservation) as ParallelReservation : undefined;
   }
 
   get(id: string): Run | undefined {

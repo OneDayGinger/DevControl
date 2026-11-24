@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { blockedPathReason } from '../isolation/staging.js';
+import { literalFilePath, type ParallelReservation } from '../runner/multiplexing.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { type AppConfig, canonicalPath, type ProjectConfig } from '../config/schema.js';
@@ -89,6 +92,8 @@ export type ExecutionServiceDeps = {
 export type StartRunRequest = {
   task: string;
   projectId?: string;
+  /** Explicit operator request; never inferred from plan approval. */
+  parallel?: boolean;
   timeoutSeconds?: number;
   /** Phase 4: who asks. Manual starts are refused while an automation plan owns the project. */
   origin?: 'manual' | 'automation';
@@ -129,6 +134,7 @@ type ActiveRun = {
   timeoutTimer?: NodeJS.Timeout;
   finalized: boolean;
   droppedEvents: number;
+  parallelWrites?: string[];
   done: Promise<void>;
   /** Phase 5 */
   eventCount?: number;
@@ -204,6 +210,52 @@ export class ExecutionService {
         : (req.timeoutSeconds ?? configured);
 
     const executionLimits = resolveExecutionLimits(project.claude, task.limits, req);
+    let reservation: ParallelReservation | undefined;
+    if (req.parallel) {
+      if (!project.multiplexing || req.origin === 'automation' || req.resumeOf || req.rework || req.baseCommit || task.dependencies.length) {
+        throw new ConflictError('Parallel mode requires explicit project opt-in and an independent root task (no resume/rework/dependencies)');
+      }
+      if (executionLimits.maxTurns === undefined || executionLimits.maxBudgetUsd === undefined) {
+        throw new ConflictError('Parallel mode requires finite turn and spend ceilings');
+      }
+      const spec = parseTaskMarkdown(task.specContent, { specPath: task.specPath, defaultProjectId: task.projectId });
+      const writes = spec.scopePaths ?? [];
+      const reads = spec.contextFiles ?? [];
+      if (!writes.length || [...writes, ...reads].some(p => !literalFilePath(p) || blockedPathReason(p, project.protectedPaths))) {
+        throw new ConflictError('Parallel mode requires safe literal scopePaths and contextFiles (no globs)');
+      }
+      const baseCommit = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${project.baseRef ?? 'HEAD'}^{commit}`], {
+        cwd: project.repoPath, encoding: 'utf8', timeout: 5000, windowsHide: true,
+      }).trim();
+      // Check aliases, directory collisions, symlinks and submodules on the pinned tree.
+      const entries = execFileSync('git', ['ls-tree', '-r', '-z', baseCommit], {
+        cwd: project.repoPath, encoding: 'utf8', timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
+      }).split('\0').filter(Boolean);
+      for (const target of [...writes, ...reads]) {
+        const key = target.toLowerCase();
+        if (reads.includes(target) && !entries.some(e => /^100(?:644|755) blob /.test(e) && e.slice(e.indexOf('\t') + 1) === target)) {
+          throw new ConflictError('Parallel context file is absent from the pinned base');
+        }
+        for (const entry of entries) {
+          const file = entry.slice(entry.indexOf('\t') + 1);
+          const lower = file.toLowerCase();
+          const targetParts = target.split('/');
+          const fileParts = file.split('/');
+          for (let i = 0; i < Math.min(targetParts.length, fileParts.length); i++) {
+            const a = targetParts[i];
+            const b = fileParts[i];
+            if (a?.toLowerCase() !== b?.toLowerCase()) break;
+            if (a !== b) throw new ConflictError('Parallel scope aliases a Git path segment');
+          }
+          if ((key === lower && (file !== target || !/^100(?:644|755) blob /.test(entry))) ||
+              key.startsWith(lower + '/') || lower.startsWith(key + '/')) {
+            throw new ConflictError('Parallel scope aliases or collides with a non-regular Git path');
+          }
+        }
+      }
+      reservation = { baseCommit, writes, reads, maxBudgetUsd: executionLimits.maxBudgetUsd, maxReservedBudgetUsd: project.multiplexing.maxReservedBudgetUsd };
+      req = { ...req, baseCommit };
+    }
     const runId = this.newId();
     // Run creation and the task status change are one atomic unit.
     const run = this.store.transaction(() => {
@@ -214,6 +266,7 @@ export class ExecutionService {
         taskSpecHash: task.specHash,
         taskSpecContent: task.specContent,
         timeoutSeconds,
+        parallelReservation: reservation,
       });
       this.store.tasks.setStatus(task.projectId, task.id, 'IN_PROGRESS');
       // DC-V2-04: the resume link is recorded in the SAME transaction as the run row, so the
@@ -239,6 +292,7 @@ export class ExecutionService {
       runId,
       finalized: false,
       droppedEvents: 0,
+      parallelWrites: reservation?.writes,
       done: new Promise<void>((r) => (resolveDone = r)),
     };
     this.active.set(runId, handle);
@@ -988,6 +1042,11 @@ export class ExecutionService {
       );
       const protectedFiles = changes.files.filter((f) => f.protectedPathViolation).map((f) => f.path);
       if (protectedFiles.length) violations.push(`protected paths modified: ${protectedFiles.join(', ')}`);
+      if (handle.parallelWrites) {
+        const outside = changes.files.flatMap(f => [f.path, ...(f.oldPath ? [f.oldPath] : [])])
+          .filter(p => !handle.parallelWrites?.includes(p));
+        if (outside.length) violations.push(`parallel scope exceeded: ${outside.join(', ')}`);
+      }
       // DC-V2-03: shown, never hidden, never auto-removed/auto-reverted, and never a violation by
       // itself — a conservative heuristic can be wrong, so a human decides what to do about it.
       const suspected = changes.files.filter((f) => f.suspectedArtifact);
@@ -1011,6 +1070,7 @@ export class ExecutionService {
         },
       });
     } catch (err) {
+      if (handle.parallelWrites) violations.push('parallel scope could not be verified');
       this.appendEvent(handle, {
         type: 'SYSTEM_WARNING',
         payload: { code: 'CHANGE_COLLECTION_FAILED', message: String((err as Error).message ?? err) },

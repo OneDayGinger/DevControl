@@ -242,19 +242,21 @@ export function createProgram(ctx: Context): Command {
     .argument('<task>', 'task id or <project>/<id>')
     .option('-p, --project <id>', 'project of the task')
     .option('--timeout <seconds>', 'maximum run time', positiveInt('--timeout'))
+    .option('--parallel', 'explicitly request a bounded parallel worker (project opt-in required)')
     .option('--no-autostart', 'fail instead of starting the daemon when it is not running')
     .option('-f, --follow', 'stream events until the run ends')
     .option('--json', 'JSON output')
     .action(
       async (
         ref: string,
-        opts: { project?: string; timeout?: number; autostart: boolean; follow?: boolean; json?: boolean },
+        opts: { project?: string; timeout?: number; autostart: boolean; follow?: boolean; json?: boolean; parallel?: boolean },
       ) => {
         const client = await ctx.daemon(opts.autostart);
         const { run: started } = await client.request<{ run: Run }>('POST', '/runs', {
           task: ref,
           project: opts.project,
           timeoutSeconds: opts.timeout,
+          parallel: opts.parallel,
         });
         if (opts.json && !opts.follow) return ctx.json({ run: started });
         if (!opts.json) ctx.out(`Run started: ${started.id}`);

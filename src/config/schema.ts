@@ -224,6 +224,8 @@ export const ProjectFileSchema = z
       })
       .strict()
       .default({ permissionMode: 'acceptEdits', allowedTools: [], disallowedTools: [], passEnv: [] }),
+    /** DC-V2-09: explicit opt-in; absent means legacy serial execution. */
+    multiplexing: z.object({ maxReservedBudgetUsd: z.number().positive().finite() }).strict().optional(),
     /** Phase 3: consent to send review evidence of this project to an external model. Default OFF. */
     externalReview: z
       .object({ enabled: z.boolean().default(false) })

@@ -89,7 +89,7 @@ export const BFF_ROUTES: BffRoute[] = [
     method: 'POST',
     pattern: 'runs',
     daemon: () => '/runs',
-    body: ['task', 'project', 'timeoutSeconds'],
+    body: ['task', 'project', 'timeoutSeconds', 'parallel'],
     schema: C.RunResponse,
   },
   {

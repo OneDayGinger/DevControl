@@ -75,6 +75,15 @@ export function candidatePolicyViolations(run: Run, store: Store, project: Proje
   if (!changes) return ['no recorded changes for this run'];
   const out: string[] = [];
   const forbidden = [...SENSITIVE_PATHS, ...project.protectedPaths];
+  const reservation = store.runs.parallelReservation(run.id);
+  if (reservation) {
+    if (run.baseCommit !== reservation.baseCommit) out.push('parallel base mismatch');
+    for (const file of changes.files) {
+      if (!reservation.writes.includes(file.path) || (file.oldPath && !reservation.writes.includes(file.oldPath))) {
+        out.push(`outside parallel reservation: ${file.path}`);
+      }
+    }
+  }
   for (const f of changes.files) {
     const parts = f.path.split(/[\\/]/);
     if (f.path.includes('\0') || path.isAbsolute(f.path) || parts.includes('..'))

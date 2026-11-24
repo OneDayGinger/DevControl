@@ -34,20 +34,24 @@ function TaskView() {
     4000,
   );
   const [startError, setStartError] = useState<string>();
+  const [parallel, setParallel] = useState(false);
 
   if (!data) return <Status loading={loading} error={error} />;
   const t = data.task;
   const activeInProject = summary.data?.activeRuns ?? [];
+  const projectConfig = summary.data?.projects.find(p => p.id === t.projectId)?.config as { multiplexing?: { maxReservedBudgetUsd: number } } | undefined;
+  const parallelEnabled = Boolean(projectConfig?.multiplexing);
+  const requestParallel = parallelEnabled && parallel && t.dependencies.length === 0;
   const startable =
     (t.status === 'READY' || t.status === 'AWAITING_REVIEW') &&
     data.unmetDependencies.length === 0 &&
-    activeInProject.length === 0;
+    (requestParallel ? activeInProject.length < 2 : activeInProject.length === 0);
   const startBlocker =
     t.status !== 'READY' && t.status !== 'AWAITING_REVIEW'
       ? `작업 상태가 ${t.status}이므로 시작할 수 없습니다`
       : data.unmetDependencies.length
         ? `선행 작업 미승인: ${data.unmetDependencies.join(', ')}`
-        : activeInProject.length
+        : activeInProject.length && !requestParallel
           ? `프로젝트에 활성 Run이 있습니다 (${activeInProject[0]?.id.slice(0, 8)})`
           : undefined;
   const timeout = t.limits.timeoutSeconds;
@@ -80,6 +84,9 @@ function TaskView() {
 
       <section className="controls">
         <div>
+          {parallelEnabled && t.dependencies.length === 0 ? (
+            <label className="small"><input type="checkbox" checked={parallel} onChange={e => setParallel(e.target.checked)} /> 병렬 Worker 요청 (최대 2개, 예산/범위 서버 검사)</label>
+          ) : null}
           <ConfirmButton
             label="Run 시작"
             title={`${t.id} 실행 시작`}
@@ -91,6 +98,7 @@ function TaskView() {
                   Claude Code가 새 Git worktree에서 이 작업을 실행합니다. 제한 시간:{' '}
                   {timeout ? `${timeout}초 (작업 설정)` : '프로젝트/데몬 기본값'}.
                 </p>
+                {requestParallel ? <p>병렬 실행 요청: 독립 worktree, 선언 범위 및 합산 예약 예산을 검사합니다.</p> : null}
                 <p className="muted small">명세 SHA-256: {t.specHash}</p>
               </>
             }
@@ -100,7 +108,7 @@ function TaskView() {
               try {
                 const res = await apiPost<{ run: RunDTO }>(
                   'runs',
-                  { task: t.id, project: t.projectId },
+                  { task: t.id, project: t.projectId, parallel: requestParallel },
                   csrf,
                 );
                 router.push(`/runs/${res.run.id}`);

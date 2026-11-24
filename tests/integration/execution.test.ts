@@ -107,6 +107,46 @@ describe('ExecutionService lifecycle', () => {
     expect(done.workspacePath).toBeUndefined();
   });
 
+  it('runs two explicitly approved independent workers and isolates failures (offline)', async () => {
+    const gated = gatedAdapter();
+    const { service, store } = setup(gated.adapter);
+    fs.appendFileSync(path.join(h.config.projectsDir, 'demo', 'project.yaml'), '\nmultiplexing: { maxReservedBudgetUsd: 2 }\nclaude: { maxTurns: 20, maxBudgetUsd: 1 }\n');
+    const addScoped = (id: string, scope: string, directives: string[]) => {
+      const rel = h.writeTask(id, { directives });
+      const file = path.join(h.home, rel);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(`id: ${id}`, `id: ${id}\nscopePaths: ["${scope}"]`));
+      importTasks(store, h.config, [rel]);
+    };
+    addScoped('A', 'a.txt', ['write a.txt alpha', 'result-turn-limit']);
+    addScoped('B', 'b.txt', ['write b.txt beta']);
+    addScoped('C', 'c.txt', ['write c.txt gamma']);
+    addScoped('D', 'a.txt', ['write a.txt duplicate']);
+    try {
+      const a = service.startRun({ task: 'A', parallel: true });
+      expect(() => service.startRun({ task: 'D', parallel: true })).toThrow(/scope conflict/);
+      const b = service.startRun({ task: 'B', parallel: true });
+      expect(store.runs.listActive('demo')).toHaveLength(2);
+      expect(() => service.startRun({ task: 'C', parallel: true })).toThrow(/capacity/);
+      expect(gated.started()).toBe(0);
+      gated.release();
+      const [ra, rb] = await Promise.all([service.waitForRun(a.id), service.waitForRun(b.id)]);
+      expect(gated.started()).toBe(2);
+      expect(ra).toMatchObject({ status: 'FAILED', errorCode: 'CLAUDE_TURN_LIMIT' });
+      expect(rb.status).toBe('SUCCEEDED');
+      expect(ra.workspacePath).not.toBe(rb.workspacePath);
+      expect(ra.baseCommit).toBe(rb.baseCommit);
+      expect(fs.existsSync(path.join(ra.workspacePath!, 'b.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(rb.workspacePath!, 'a.txt'))).toBe(false);
+      expect(gitIn(h.repo, 'status', '--porcelain')).toBe('');
+      expect(store.runs.listActive()).toHaveLength(0);
+      addScoped('E', 'e.txt', ['write outside.txt unexpected']);
+      const outside = await service.waitForRun(service.startRun({ task: 'E', parallel: true }).id);
+      expect(outside).toMatchObject({ status: 'FAILED', errorCode: 'PROTECTION_VIOLATION' });
+    } finally {
+      gated.release();
+    }
+  }, 60_000);
+
   it('runs a task repeatedly with increasing attempts and separate run/session ids', async () => {
     const { service, store } = setup();
     addTask('T1');

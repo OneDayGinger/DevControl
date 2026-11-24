@@ -124,7 +124,7 @@ describe('Chat page gated run start', () => {
     expect(page).toContain("'runs',");
     expect(page).toContain('{ task: task.id, project: projectId }');
     expect(BFF_ROUTES.find((r) => r.method === 'POST' && r.pattern === 'runs')?.body).toEqual([
-      'task', 'project', 'timeoutSeconds',
+      'task', 'project', 'timeoutSeconds', 'parallel',
     ]);
   });
 

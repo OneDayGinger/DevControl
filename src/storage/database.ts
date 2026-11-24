@@ -615,6 +615,32 @@ export const MIGRATIONS: readonly string[] = [
       OR NEW.project_id <> OLD.project_id OR NEW.payload <> OLD.payload OR NEW.created_at <> OLD.created_at
     BEGIN SELECT RAISE(ABORT, 'immutable plan'); END;
   `,
+  // v10: preserve serial mode for every legacy run; only explicit reservations share a project.
+  `
+  ALTER TABLE runs ADD COLUMN parallel_reservation TEXT CHECK (parallel_reservation IS NULL OR json_valid(parallel_reservation));
+  DROP INDEX runs_one_active_per_project;
+  CREATE UNIQUE INDEX runs_one_active_per_task ON runs(project_id, task_id)
+    WHERE status IN ('CREATED','STARTING','RUNNING','STOPPING');
+  CREATE TRIGGER runs_parallel_admission BEFORE INSERT ON runs
+    WHEN NEW.status IN ('CREATED','STARTING','RUNNING','STOPPING') AND EXISTS (
+      SELECT 1 FROM runs r WHERE r.status IN ('CREATED','STARTING','RUNNING','STOPPING') AND (
+        (r.project_id = NEW.project_id AND (r.parallel_reservation IS NULL OR NEW.parallel_reservation IS NULL)) OR
+        (r.project_id <> NEW.project_id AND (r.parallel_reservation IS NOT NULL OR NEW.parallel_reservation IS NOT NULL))
+      )
+    )
+    BEGIN SELECT RAISE(ABORT, 'UNIQUE active run admission'); END;
+  CREATE TRIGGER runs_parallel_capacity BEFORE INSERT ON runs
+    WHEN NEW.parallel_reservation IS NOT NULL AND NEW.status IN ('CREATED','STARTING','RUNNING','STOPPING')
+      AND (SELECT count(*) FROM runs WHERE status IN ('CREATED','STARTING','RUNNING','STOPPING')) >= 2
+    BEGIN SELECT RAISE(ABORT, 'UNIQUE parallel capacity'); END;
+  CREATE TRIGGER runs_no_terminal_reactivation BEFORE UPDATE OF status ON runs
+    WHEN OLD.status IN ('SUCCEEDED','FAILED','CANCELLED','TIMED_OUT','INTERRUPTED')
+      AND NEW.status IN ('CREATED','STARTING','RUNNING','STOPPING')
+    BEGIN SELECT RAISE(ABORT, 'terminal run cannot reactivate'); END;
+  CREATE TRIGGER runs_parallel_immutable BEFORE UPDATE OF parallel_reservation ON runs
+    WHEN NEW.parallel_reservation IS NOT OLD.parallel_reservation
+    BEGIN SELECT RAISE(ABORT, 'immutable parallel reservation'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

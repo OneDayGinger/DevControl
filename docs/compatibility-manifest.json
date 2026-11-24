@@ -267,6 +267,10 @@
       "tables": [
         "project_plans"
       ]
+    },
+    {
+      "version": 10,
+      "tables": []
     }
   ],
   "gptPolicy": {

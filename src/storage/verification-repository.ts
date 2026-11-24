@@ -1,6 +1,6 @@
 import { ConflictError, NotFoundError } from '../util/errors.js';
 import { isoNow, type Clock, systemClock } from '../util/time.js';
-import { isUniqueViolation, type DB } from './database.js';
+import { immediate, isUniqueViolation, type DB } from './database.js';
 
 /**
  * DC-V2-05: independent verification checkpoints and append-only reports. Separate from
@@ -175,15 +175,19 @@ export class VerificationRepository {
   start(input: StartVerificationInput): IndependentVerification {
     const now = isoNow(this.clock);
     try {
-      this.db
-        .prepare(
-          `INSERT INTO independent_verifications
-             (id, run_id, status, fingerprint, policy_version, actor, started_at, created_at, updated_at)
-           VALUES (?, ?, 'RUNNING', ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(input.id, input.runId, input.fingerprint, input.policyVersion, input.actor, now, now, now);
+      immediate(this.db, () => {
+        const other = this.db.prepare("SELECT run_id, id FROM independent_verifications WHERE status = 'RUNNING' AND run_id <> ? LIMIT 1").get(input.runId) as { run_id: string; id: string } | undefined;
+        if (other) throw new ConflictError(`Independent verification slot busy (run ${other.run_id}); inspect the active report and explicitly retry later`, { verificationId: other.id });
+        this.db
+          .prepare(
+            `INSERT INTO independent_verifications
+               (id, run_id, status, fingerprint, policy_version, actor, started_at, created_at, updated_at)
+             VALUES (?, ?, 'RUNNING', ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(input.id, input.runId, input.fingerprint, input.policyVersion, input.actor, now, now, now);
+      });
     } catch (err) {
-      if (isUniqueViolation(err, 'independent_verifications_one_active_per_run')) {
+      if (isUniqueViolation(err, 'independent_verifications.run_id')) {
         const active = this.active(input.runId);
         throw new ConflictError(
           `An independent verification for run ${input.runId} is already in progress${active ? ` (started ${active.startedAt})` : ''}`,

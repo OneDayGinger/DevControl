@@ -86,6 +86,7 @@ const StartRunBody = z
   .object({
     task: z.string().min(1),
     project: z.string().min(1).optional(),
+    parallel: z.boolean().optional(),
     timeoutSeconds: z
       .number()
       .int()
@@ -540,6 +541,7 @@ export class Daemon {
           task: body.task,
           projectId: body.project,
           timeoutSeconds: body.timeoutSeconds,
+          parallel: body.parallel,
         });
         send(201, { run });
       }),

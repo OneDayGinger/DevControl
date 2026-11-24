@@ -326,6 +326,44 @@ export const EvidenceResponse = z.looseObject({
   payload: z.unknown(),
 });
 
+// ---- DC-V2-06-UI: resume + independent verification, reachable from the dashboard ----
+
+/** POST /runs/:id/resume returns the same shape as starting a run (new run, or the existing resume if already done). */
+export const ResumeResponse = RunResponse;
+
+export const IndependentCheckResultSchema = z.looseObject({
+  name: z.string(),
+  command: z.array(z.string()),
+  status: z.enum(['PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE']),
+  detail: z.string(),
+  exitCode: z.number().optional(),
+  durationMs: z.number().optional(),
+  outputTail: z.string().optional(),
+});
+export const IndependentVerificationSchema = z.looseObject({
+  id: z.string(),
+  runId: z.string(),
+  status: z.enum(['RUNNING', 'PASS', 'FAIL', 'BLOCKED', 'INCONCLUSIVE']),
+  fingerprint: z.string(),
+  checkpointCommit: z.string().optional(),
+  policyVersion: z.string(),
+  checks: z.array(IndependentCheckResultSchema).optional(),
+  blockReason: z.string().optional(),
+  blockDetail: z.string().optional(),
+  actor: z.string(),
+  startedAt: z.string(),
+  endedAt: z.string().optional(),
+  durationMs: z.number().optional(),
+});
+export const VerifyIndependentResponse = z.object({ verification: IndependentVerificationSchema });
+export const VerificationsResponse = z.object({
+  runId: z.string(),
+  verifications: z.array(IndependentVerificationSchema),
+});
+
+export type IndependentVerificationDTO = z.infer<typeof IndependentVerificationSchema>;
+export type VerificationsDTO = z.infer<typeof VerificationsResponse>;
+
 export type SupervisorStatusDTO = z.infer<typeof SupervisorStatusResponse>;
 export type PreviewDTO = z.infer<typeof PreviewResponse>;
 export type ReviewListDTO = z.infer<typeof ReviewListResponse>;

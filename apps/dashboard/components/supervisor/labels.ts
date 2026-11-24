@@ -53,6 +53,15 @@ export const CHECK_LABEL: Record<string, string> = {
   UNKNOWN: '알 수 없음',
 };
 
+/** Independent verification (DC-V2-05) outcomes — DevControl's own verdict, never GPT's and never Run.status. */
+export const INDEPENDENT_VERDICT_LABEL: Record<string, { text: string; tone: Tone }> = {
+  RUNNING: { text: '독립 검증 실행 중', tone: 'active' },
+  PASS: { text: '독립 검증 통과 (PASS)', tone: 'good' },
+  FAIL: { text: '독립 검증 실패 (FAIL)', tone: 'bad' },
+  BLOCKED: { text: '독립 검증 차단됨', tone: 'warn' },
+  INCONCLUSIVE: { text: '독립 검증 불확정', tone: 'warn' },
+};
+
 export const ASSESSMENT_LABEL: Record<string, { text: string; tone: Tone }> = {
   MET: { text: '충족 (GPT)', tone: 'good' },
   NOT_MET: { text: '미충족 (GPT)', tone: 'bad' },

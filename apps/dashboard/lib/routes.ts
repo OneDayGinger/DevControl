@@ -101,6 +101,28 @@ export const BFF_ROUTES: BffRoute[] = [
   },
   {
     method: 'POST',
+    pattern: 'runs/:id/resume',
+    daemon: (p) => `/runs/${p.id}/resume`,
+    body: ['confirm'],
+    actor: true,
+    schema: C.ResumeResponse,
+  },
+  {
+    method: 'POST',
+    pattern: 'runs/:id/verify-independent',
+    daemon: (p) => `/runs/${p.id}/verify-independent`,
+    body: ['confirm'],
+    actor: true,
+    schema: C.VerifyIndependentResponse,
+  },
+  {
+    method: 'GET',
+    pattern: 'runs/:id/verifications',
+    daemon: (p) => `/runs/${p.id}/verifications`,
+    schema: C.VerificationsResponse,
+  },
+  {
+    method: 'POST',
     pattern: 'tasks/:id/approve',
     daemon: (p) => `/tasks/${p.id}/approve`,
     body: ['project', 'confirm'],

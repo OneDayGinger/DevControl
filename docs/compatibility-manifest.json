@@ -48,6 +48,8 @@
     "POST /api/projects/:id/chat/messages",
     "POST /api/projects/:id/chat/preview",
     "POST /api/projects/:id/plans/:planId/approve",
+    "POST /api/projects/:id/plans/:planId/execute",
+    "POST /api/projects/:id/plans/:planId/stop",
     "POST /api/reviews/:id/cancel",
     "POST /api/runs",
     "POST /api/runs/:id/checks",
@@ -113,6 +115,8 @@
     "POST projects/:id/chat/messages",
     "POST projects/:id/chat/preview",
     "POST projects/:id/plans/:planId/approve",
+    "POST projects/:id/plans/:planId/execute",
+    "POST projects/:id/plans/:planId/stop",
     "POST reviews/:id/cancel",
     "POST runs",
     "POST runs/:id/checks",
@@ -271,6 +275,12 @@
     {
       "version": 10,
       "tables": []
+    },
+    {
+      "version": 11,
+      "tables": [
+        "project_plan_executions"
+      ]
     }
   ],
   "gptPolicy": {

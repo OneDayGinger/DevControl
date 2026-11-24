@@ -94,6 +94,8 @@ export type StartRunRequest = {
   projectId?: string;
   /** Explicit operator request; never inferred from plan approval. */
   parallel?: boolean;
+  /** Internal project-plan capability; never accepted by HTTP/CLI. Exact final write scope. */
+  plannedWrites?: string[];
   timeoutSeconds?: number;
   /** Phase 4: who asks. Manual starts are refused while an automation plan owns the project. */
   origin?: 'manual' | 'automation';
@@ -212,7 +214,7 @@ export class ExecutionService {
     const executionLimits = resolveExecutionLimits(project.claude, task.limits, req);
     let reservation: ParallelReservation | undefined;
     if (req.parallel) {
-      if (!project.multiplexing || req.origin === 'automation' || req.resumeOf || req.rework || req.baseCommit || task.dependencies.length) {
+      if (!project.multiplexing || req.origin === 'automation' || req.resumeOf || req.rework || (req.baseCommit && !req.plannedWrites) || task.dependencies.length) {
         throw new ConflictError('Parallel mode requires explicit project opt-in and an independent root task (no resume/rework/dependencies)');
       }
       if (executionLimits.maxTurns === undefined || executionLimits.maxBudgetUsd === undefined) {
@@ -224,7 +226,7 @@ export class ExecutionService {
       if (!writes.length || [...writes, ...reads].some(p => !literalFilePath(p) || blockedPathReason(p, project.protectedPaths))) {
         throw new ConflictError('Parallel mode requires safe literal scopePaths and contextFiles (no globs)');
       }
-      const baseCommit = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${project.baseRef ?? 'HEAD'}^{commit}`], {
+      const baseCommit = execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${req.baseCommit ?? project.baseRef ?? 'HEAD'}^{commit}`], {
         cwd: project.repoPath, encoding: 'utf8', timeout: 5000, windowsHide: true,
       }).trim();
       // Check aliases, directory collisions, symlinks and submodules on the pinned tree.
@@ -292,7 +294,7 @@ export class ExecutionService {
       runId,
       finalized: false,
       droppedEvents: 0,
-      parallelWrites: reservation?.writes,
+      parallelWrites: reservation?.writes ?? req.plannedWrites,
       done: new Promise<void>((r) => (resolveDone = r)),
     };
     this.active.set(runId, handle);

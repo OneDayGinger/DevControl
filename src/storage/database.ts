@@ -641,6 +641,21 @@ export const MIGRATIONS: readonly string[] = [
     WHEN NEW.parallel_reservation IS NOT OLD.parallel_reservation
     BEGIN SELECT RAISE(ABORT, 'immutable parallel reservation'); END;
   `,
+  // v11: one explicit execution approval per immutable project plan; at most one active globally.
+  `
+  CREATE TABLE project_plan_executions (
+    plan_id TEXT PRIMARY KEY REFERENCES project_plans(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    status TEXT NOT NULL CHECK (status IN ('RUNNING','AWAITING_REVIEW','NEEDS_HUMAN','INTERRUPTED')),
+    payload TEXT NOT NULL CHECK (json_valid(payload))
+  );
+  CREATE UNIQUE INDEX project_plan_execution_slot ON project_plan_executions(status) WHERE status='RUNNING';
+  CREATE TRIGGER project_plan_execution_no_delete BEFORE DELETE ON project_plan_executions
+    BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER project_plan_execution_terminal BEFORE UPDATE ON project_plan_executions
+    WHEN OLD.status <> 'RUNNING' OR NEW.plan_id <> OLD.plan_id OR NEW.project_id <> OLD.project_id
+    BEGIN SELECT RAISE(ABORT, 'immutable terminal execution'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

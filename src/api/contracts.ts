@@ -37,6 +37,18 @@ export const ProjectPlanSchema = z.strictObject({
 });
 export type ProjectPlanOutput = z.infer<typeof ProjectPlanOutputSchema>;
 export type ProjectPlan = z.infer<typeof ProjectPlanSchema>;
+export const ProjectPlanExecutionSchema = z.strictObject({
+  planId: z.string(), projectId: z.string(), baseCommit: z.string(),
+  status: z.enum(['RUNNING','AWAITING_REVIEW','NEEDS_HUMAN','INTERRUPTED']),
+  maxBudgetUsd: z.number(), reservedUsd: z.number(), actor: z.string(),
+  approvedAt: z.string(), updatedAt: z.string(), candidateCommit: z.string().optional(), detail: z.string().optional(),
+  steps: z.array(z.strictObject({ taskId: z.string(), plannedId: z.string(), specHash: z.string(),
+    status: z.enum(['PENDING','RUNNING','VERIFYING','VERIFIED','BLOCKED']), runId: z.string().optional(),
+    verificationId: z.string().optional(), checkpointCommit: z.string().optional(), detail: z.string().optional(), })),
+  integrationChecks: z.array(z.strictObject({ commit:z.string(), name:z.string(), status:z.enum(['PASS','FAIL']), detail:z.string() })),
+});
+export type ProjectPlanExecution = z.infer<typeof ProjectPlanExecutionSchema>;
+export const ProjectPlanExecutionResponse = z.object({ execution: ProjectPlanExecutionSchema });
 
 
 export const TaskStatusSchema = z.enum([
@@ -384,6 +396,7 @@ export const ProjectChatThreadResponse = z.looseObject({
   messages: z.array(ChatMessageSchema),
   requests: z.array(ChatRequestSchema),
   plans: z.array(ProjectPlanSchema).optional(),
+  executions: z.array(ProjectPlanExecutionSchema).optional(),
 });
 export const ProjectPlanApprovalResponse = z.object({ plan: ProjectPlanSchema });
 export const SubmitChatMessageResponse = z.object({ request: ChatRequestSchema, created: z.boolean() });

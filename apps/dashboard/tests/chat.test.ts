@@ -138,3 +138,13 @@ describe('Chat page gated run start', () => {
     expect(panel).toContain('proposals-unavailable');
   });
 });
+
+describe('project plan execution gate', () => {
+  it('is POST-only and forwards no caller-supplied capabilities or worker overrides', () => {
+    const segments = ['projects','demo','plans','abc','execute'];
+    expect(matchRoute('GET',segments,new URLSearchParams())).toBeUndefined();
+    expect(matchRoute('POST',segments,new URLSearchParams())?.daemonPath).toBe('/projects/demo/plans/abc/execute');
+    const r = BFF_ROUTES.find(r=>r.pattern==='projects/:id/plans/:planId/execute')!;
+    expect(filterBody(r,{hash:'abc',confirm:true,maxBudgetUsd:1,actor:'api',plannedWrites:['secret'],baseCommit:'unsafe',parallel:true})).toEqual({hash:'abc',confirm:true,maxBudgetUsd:1,actor:'dashboard'});
+  });
+});

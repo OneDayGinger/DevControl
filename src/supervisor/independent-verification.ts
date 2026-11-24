@@ -43,6 +43,8 @@ export type RunIndependentVerificationInput = {
   confirmed: boolean;
   dataDir: string;
   signal?: AbortSignal;
+  /** Internal project plan dispatch only; never exposed by the API. */
+  projectPlanId?: string;
 };
 
 export async function runIndependentVerification(
@@ -50,6 +52,8 @@ export async function runIndependentVerification(
   input: RunIndependentVerificationInput,
 ): Promise<IndependentVerification> {
   const { run, project } = input;
+  const owner = store.db.prepare("SELECT plan_id FROM project_plan_executions WHERE status='RUNNING'").get() as { plan_id: string } | undefined;
+  if (owner && owner.plan_id !== input.projectPlanId) throw new ConflictError('Independent verification slot is reserved by a project plan');
   if (!isTerminalRunStatus(run.status)) {
     throw new ConflictError(`Run ${run.id} is ${run.status}; independent verification runs only after it ends`);
   }
@@ -95,6 +99,7 @@ export async function runIndependentVerification(
     fingerprint,
     policyVersion: INDEPENDENT_VERIFICATION_POLICY_VERSION,
     actor: input.actor,
+    projectPlanId: input.projectPlanId,
   });
 
   const checks: IndependentCheckResult[] = [];

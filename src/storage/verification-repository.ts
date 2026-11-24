@@ -120,6 +120,7 @@ export type StartVerificationInput = {
   fingerprint: string;
   policyVersion: string;
   actor: string;
+  projectPlanId?: string;
 };
 
 export type FinishVerificationInput = {
@@ -176,6 +177,8 @@ export class VerificationRepository {
     const now = isoNow(this.clock);
     try {
       immediate(this.db, () => {
+        const owner = this.db.prepare("SELECT plan_id FROM project_plan_executions WHERE status='RUNNING'").get() as { plan_id: string } | undefined;
+        if (owner && owner.plan_id !== input.projectPlanId) throw new ConflictError('Independent verification slot is reserved by a project plan');
         const other = this.db.prepare("SELECT run_id, id FROM independent_verifications WHERE status = 'RUNNING' AND run_id <> ? LIMIT 1").get(input.runId) as { run_id: string; id: string } | undefined;
         if (other) throw new ConflictError(`Independent verification slot busy (run ${other.run_id}); inspect the active report and explicitly retry later`, { verificationId: other.id });
         this.db

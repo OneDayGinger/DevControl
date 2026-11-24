@@ -282,6 +282,16 @@ export const BFF_ROUTES: BffRoute[] = [
     body: ['hash', 'confirm'], actor: true,
     schema: C.ProjectPlanApprovalResponse,
   },
+  {
+    method:'POST', pattern:'projects/:id/plans/:planId/execute',
+    daemon:(p) => `/projects/${p.id}/plans/${p.planId}/execute`,
+    body:['hash','confirm','maxBudgetUsd'], actor:true, schema:C.ProjectPlanExecutionResponse,
+  },
+  {
+    method:'POST', pattern:'projects/:id/plans/:planId/stop',
+    daemon:(p) => `/projects/${p.id}/plans/${p.planId}/stop`,
+    body:['confirm'], actor:true, schema:C.ProjectPlanExecutionResponse,
+  },
   // ---- v4: supervised automation (every gate is a human action; the BFF stamps the actor) ----
   {
     method: 'GET',

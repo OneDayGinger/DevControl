@@ -77,10 +77,12 @@ export function ProjectChatPanel({ projectId }: { projectId: string }) {
 
       <section data-testid="project-plans">
         <h3>개발 계획</h3>
-        <p className="muted small">계획 승인은 Task 실행, 외부 호출, Git 변경 승인이 아닙니다. 실행기는 후속 단계에서 연결됩니다.</p>
+        <p className="muted small">계획 승인과 실행 승인은 별개입니다. 실행 승인 후에만 Claude 및 설정된 호스트 검증 명령이 실행됩니다. main 병합은 별도 사용자 작업입니다.</p>
         {approvalError ? <div className="notice notice-bad">{approvalError}</div> : null}
-        {thread.data?.plans?.map(plan => (
-          <article key={plan.id} className="notice" data-testid="project-plan">
+        {thread.data?.plans?.map(plan => {
+          const execution = thread.data?.executions?.find(e => e.planId === plan.id);
+          const total = Math.min(9, Math.ceil(plan.output.tasks.reduce((n,t) => n+t.worker.maxBudgetUsd,0)*100 - 1e-9)/100);
+          return (<article key={plan.id} className="notice" data-testid="project-plan">
             <h4>{plan.output.summary}</h4>
             <Badge tone={plan.status === 'APPROVED' ? 'active' : 'neutral'}>{plan.status}</Badge>{' '}
             <span className="muted small">{plan.provider === 'fake' ? 'Fake — 오프라인 모의 계획' : plan.provider} · base {plan.baseCommit.slice(0, 12)}</span>
@@ -104,8 +106,27 @@ export function ProjectChatPanel({ projectId }: { projectId: string }) {
               catch (err) { setApprovalError((err as { message?: string }).message ?? String(err)); }
               finally { setApproving(false); }
             }}>계획 승인 (실행 없음)</button> : <p className="small">승인: {plan.approvedAt ? formatTime(plan.approvedAt) : ''}</p>}
-          </article>
-        ))}
+            {execution ? <div data-testid="project-plan-execution">
+              <h4>실행: {execution.status}</h4>
+              <p className="small">예약한 누적 상한: ${execution.reservedUsd.toFixed(2)} / ${execution.maxBudgetUsd.toFixed(2)} (실제 청구액 아님)</p>
+              {execution.steps.map(s => <div key={s.taskId} className="small">{s.plannedId}: {s.status} {s.runId ? <a href={`/runs/${s.runId}`}>Run 상세</a> : null} {s.detail ?? ''}</div>)}
+              {execution.candidateCommit ? <p className="small">검토용 커밋: <code>{execution.candidateCommit}</code> (main 미반영)</p> : null}
+              {execution.integrationChecks.map((c,i) => <p key={i} className="small">통합 검증 {c.name}: {c.status}</p>)}
+              <p className="small">{execution.detail}</p>
+              {execution.status === 'RUNNING' ? <button className="btn" disabled={approving} onClick={async () => {
+                if (!window.confirm('이 계획의 실행을 중단합니다. 자동 재시작하지 않습니다.')) return;
+                setApproving(true); setApprovalError('');
+                try { await apiPost(`projects/${encodeURIComponent(projectId)}/plans/${encodeURIComponent(plan.id)}/stop`,{confirm:true},csrf); await thread.reload(); }
+                catch (err) { setApprovalError((err as Error).message ?? String(err)); } finally { setApproving(false); }
+              }}>실행 중단</button> : null}
+            </div> : plan.status === 'APPROVED' && plan.provider !== 'fake' ? <button className="btn" disabled={approving || total<=0 || plan.output.tasks.some(t=>!['sonnet','auto'].includes(t.worker.preferred) || t.worker.maxBudgetUsd<=0)} data-testid="project-plan-execute" onClick={async () => {
+              if (!window.confirm(`승인된 계획의 모든 Task를 Claude Sonnet에 위임합니다. 누적 추정 한도 $${total.toFixed(2)}. 소스가 외부 모델에 전달되고 설정된 검증 명령은 호스트에서 실행됩니다(샌드박스 아님). 자동 재시도나 main 병합은 없습니다. 실행할까요?`)) return;
+              setApproving(true); setApprovalError('');
+              try { await apiPost(`projects/${encodeURIComponent(projectId)}/plans/${encodeURIComponent(plan.id)}/execute`,{hash:plan.hash,confirm:true,maxBudgetUsd:total},csrf); await thread.reload(); }
+              catch (err) { setApprovalError((err as Error).message ?? String(err)); } finally { setApproving(false); }
+            }}>Sonnet 실행 승인</button> : null}
+          </article>);
+        })}
       </section>
       <label className="row">요청 유형 <select value={intent} onChange={e => setIntent(e.target.value === 'PLAN' ? 'PLAN' : 'CHAT')} data-testid="project-chat-intent"><option value="CHAT">일반 대화</option><option value="PLAN">개발 계획 생성</option></select></label>
       {intent === 'PLAN' ? <label>추가 소스 컨텍스트 (선택, 최대 3개, 줄마다 정확한 Git 상대 경로)

@@ -10,6 +10,7 @@ import { limitText, splitDiff } from '../git/diff-split.js';
 import { ClaudeCliAdapter, type ClaudeAdapter } from '../runner/claude-adapter.js';
 import { defaultTreeKiller, type ProcessTreeKiller } from '../runner/process-manager.js';
 import { ExecutionService } from '../services/execution-service.js';
+import { ProjectPlanExecutor } from '../services/project-plan-executor.js';
 import { loadProjectConfig, syncProjects } from '../services/project-service.js';
 import { QueryService } from '../services/query-service.js';
 import { MAX_NOTE_LENGTH, TaskService } from '../services/task-service.js';
@@ -270,6 +271,7 @@ export class Daemon {
   readonly queries: QueryService;
   readonly reviews: ReviewService;
   readonly projectChat: ProjectChatService;
+  readonly planExecutor: ProjectPlanExecutor;
   readonly automation: AutomationCoordinator;
   readonly ops: OperationsService;
   readonly boundary: ExecutionBoundary;
@@ -347,6 +349,9 @@ export class Daemon {
       failpoints: opts.failpoints,
       maintenance: () => Boolean(this.ops?.maintenance),
     });
+    this.planExecutor = new ProjectPlanExecutor({ store:this.store, config:opts.config, execution:this.service,
+      loadProject:(id) => loadProjectConfig(opts.config,id), enabled:this.automation.enabled,
+      maintenance:() => Boolean(this.ops?.maintenance) });
     this.ops = new OperationsService({
       store: this.store,
       config: opts.config,
@@ -359,6 +364,7 @@ export class Daemon {
       ledgerPath: supervisor.ledgerPath,
       activeWork: () => [
         ...this.store.runs.listActive().map((r) => `run ${r.id}`),
+        ...(this.planExecutor.active() ? ['project plan execution'] : []),
         ...this.store.reviews.list({ active: true }).map((r) => `GPT request ${r.id}`),
       ],
       daemon: () => ({
@@ -374,6 +380,7 @@ export class Daemon {
     this.service.setStartGuard((task, req) => {
       this.ops.assertNotMaintenance('starting runs');
       this.automation.startGuard(task, req);
+      this.planExecutor.startGuard(task,req);
     });
     this.sseOptions = {
       ...DEFAULT_SSE_OPTIONS,
@@ -407,6 +414,7 @@ export class Daemon {
       const recovered = await daemon.service.recoverInterruptedRuns();
       const failedReviews = daemon.reviews.recover();
       const failedChats = daemon.projectChat.recover();
+      daemon.planExecutor.recover();
       const pausedPlans = daemon.automation.recover();
       await reconcileOnStartup({
         store: daemon.store,
@@ -477,7 +485,9 @@ export class Daemon {
     this.stopping ??= (async () => {
       this.log.info('daemon stopping');
       this.automation.close(); // first: interrupted runs must not advance plans during shutdown
+      const planStopping = this.planExecutor.close();
       await this.service.shutdown();
+      await planStopping;
       this.reviews.close();
       this.projectChat.close();
       await new Promise<void>((resolve) => {
@@ -764,6 +774,7 @@ export class Daemon {
       route('POST', '/automation/plans/:id/activate', async ({ send, params, req }) => {
         const body = parseBody(CommandBody, await readJson(req));
         this.ops.assertNotMaintenance('plan activation');
+        if (this.planExecutor.active()) throw new ConflictError('Project plan execution is active');
         send(200, { plan: this.automation.activate(params.id as string, body, body.actor) });
       }),
       route('POST', '/automation/plans/:id/pause', async ({ send, params, req }) => {
@@ -777,6 +788,7 @@ export class Daemon {
       route('POST', '/automation/plans/:id/resume', async ({ send, params, req }) => {
         const body = parseBody(CommandBody, await readJson(req));
         this.ops.assertNotMaintenance('resuming plans');
+        if (this.planExecutor.active()) throw new ConflictError('Project plan execution is active');
         send(200, { plan: this.automation.resume(params.id as string, body, body.actor) });
       }),
       route('POST', '/automation/plans/:id/cancel', async ({ send, params, req }) => {
@@ -857,7 +869,7 @@ export class Daemon {
       // ---- DC-V2-06: project-scoped GPT chat (Task optional; never fabricates an answer) ----
       route('GET', '/projects/:id/chat', ({ send, params, q }) => {
         loadProjectConfig(this.opts.config, params.id as string); // throws NotFoundError (404) if the project does not exist
-        send(200, this.projectChat.thread(params.id as string, intParam(q, 'limit', 200, 500)));
+        send(200, { ...this.projectChat.thread(params.id as string, intParam(q, 'limit', 200, 500)), executions:this.planExecutor.list(params.id as string) });
       }),
       route('POST', '/projects/:id/chat/preview', async ({ send, params, req }) => {
         const body = parseBody(ChatPreviewBody, await readJson(req));
@@ -867,6 +879,15 @@ export class Daemon {
         this.ops.assertNotMaintenance('project plan approval');
         const body = parseBody(ProjectPlanApproveBody, await readJson(req));
         send(200, { plan: this.projectChat.approvePlan(params.id as string, params.planId as string, body.hash, body.confirm, body.actor) });
+      }),
+      route('POST', '/projects/:id/plans/:planId/execute', async ({ send, params, req }) => {
+        this.ops.assertNotMaintenance('project plan execution');
+        const body = parseBody(ProjectPlanApproveBody.extend({ maxBudgetUsd:z.number().positive().max(9) }), await readJson(req));
+        send(202, { execution:this.planExecutor.start(params.id as string,params.planId as string,body) });
+      }),
+      route('POST', '/projects/:id/plans/:planId/stop', async ({ send, params, req }) => {
+        const body = parseBody(z.strictObject({ confirm:z.literal(true), actor:z.enum(['dashboard','api','cli']) }), await readJson(req));
+        if (body.confirm) send(200, { execution:await this.planExecutor.stop(params.id as string,params.planId as string) });
       }),
       route('POST', '/projects/:id/chat/messages', async ({ send, params, req }) => {
         const body = parseBody(ChatSendBody, await readJson(req));

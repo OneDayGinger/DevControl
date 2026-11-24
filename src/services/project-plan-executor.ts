@@ -6,6 +6,7 @@ import type { ProjectPlan, ProjectPlanExecution } from '../api/contracts.js';
 import type { AppConfig, ProjectConfig } from '../config/schema.js';
 import type { Task } from '../domain/task.js';
 import { addWorktree, git, worktreeTreeHash } from '../git/git.js';
+import { assertCleanWorkspaceParents, workspaceRoot } from '../git/workspace-layout.js';
 import { casRef } from '../automation/candidates.js';
 import { parseTaskMarkdown } from '../parser/markdown-task.js';
 import { literalFilePath } from '../runner/multiplexing.js';
@@ -208,7 +209,11 @@ export class ProjectPlanExecutor {
             const task = this.store.tasks.resolve(s.taskId,e.projectId);
             const report = await runIndependentVerification(this.store,{ run, task, project:current, actor:e.actor, confirmed:true, dataDir:this.d.config.dataDir, signal, projectPlanId:e.planId });
             s.verificationId=report.id;
-            if (report.status !== 'PASS' || !report.checkpointCommit || !report.checkpointTree || report.checkpointTree !== this.store.runs.getChanges(run.id)?.treeHash || (await git(current.repoPath,['rev-parse',`${report.checkpointCommit}^{tree}`])).stdout.trim() !== report.checkpointTree) { s.status='BLOCKED'; s.detail=`Independent verification rejected: ${report.status}`; blocked=true; }
+            if (report.status !== 'PASS' || !report.checkpointCommit || !report.checkpointTree || report.checkpointTree !== this.store.runs.getChanges(run.id)?.treeHash || (await git(current.repoPath,['rev-parse',`${report.checkpointCommit}^{tree}`])).stdout.trim() !== report.checkpointTree) {
+              const failed = report.checks?.find(c => c.status !== 'PASS');
+              const reason = failed ? `${failed.name}: ${failed.detail}\n${failed.outputTail ?? ''}` : report.blockDetail ?? 'checkpoint or tree mismatch';
+              s.status='BLOCKED'; s.detail=redactString(`Independent verification rejected: ${report.status} — ${reason}`).slice(0,1500); blocked=true;
+            }
             else { s.status='VERIFIED'; s.checkpointCommit=report.checkpointCommit; commits.push(report.checkpointCommit); }
             this.save(e);
           }
@@ -234,7 +239,8 @@ export class ProjectPlanExecutor {
   }
   private async verifyCombined(plan: ProjectPlan,e: ProjectPlanExecution,project: ProjectConfig,commit: string,signal: AbortSignal) {
     const name = `devcontrol/plan-verify/${crypto.randomUUID()}`;
-    const ws = path.join(this.d.config.dataDir,'verify-worktrees',crypto.randomUUID());
+    const ws = path.join(workspaceRoot(this.d.config.home),'verify-worktrees',crypto.randomUUID());
+    assertCleanWorkspaceParents(ws);
     await addWorktree(project.repoPath,ws,name,commit);
     try {
       const tree=(await git(ws,['rev-parse','HEAD^{tree}'])).stdout.trim();

@@ -23,6 +23,7 @@ export const BLOCK_LABEL: Record<string, string> = {
   GPT_DISABLED: 'GPT가 비활성화됨',
   FAKE_ONLY: 'Fake 모드 (실제 GPT 호출 없음)',
   KEY_MISSING: 'API 키 없음 (KEY_MISSING)',
+  AUTH_REJECTED: 'API 인증 실패: 키 확인 및 데몬 재시작 필요',
   MODEL_NOT_ALLOWED: '허용되지 않은 모델/설정',
   EXTERNAL_TRANSFER_DENIED: '외부 전송 미동의',
   INPUT_LIMIT: '입력 토큰 한도 초과',

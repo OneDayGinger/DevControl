@@ -11,6 +11,7 @@ import type { Daemon } from '../../src/daemon/server.js';
 import { isTerminalRunStatus } from '../../src/domain/run.js';
 import { git, statusPorcelain } from '../../src/git/git.js';
 import { verifyRefName } from '../../src/git/checkpoint.js';
+import { workspaceRoot } from '../../src/git/workspace-layout.js';
 import { ClaudeCliAdapter } from '../../src/runner/claude-adapter.js';
 import { defaultTreeKiller } from '../../src/runner/process-manager.js';
 import { ExecutionService } from '../../src/services/execution-service.js';
@@ -93,8 +94,28 @@ describe('independent verification: pinning and basic verdicts', () => {
     expect(gitIn(h.repo, 'status', '--porcelain')).toBe('');
 
     // The throwaway verification worktree/branch were cleaned up; nothing lingers.
-    expect(fs.existsSync(path.join(h.config.dataDir, 'verify-worktrees', report.id))).toBe(false);
+    expect(fs.existsSync(path.join(workspaceRoot(h.home), 'verify-worktrees', report.id))).toBe(false);
     expect((await git(h.repo, ['branch', '--list', `devcontrol/verify/${report.id}`])).stdout.trim()).toBe('');
+  });
+
+  it('does not inherit DevControl package type for a CommonJS project without package.json', async () => {
+    setup({ projectYaml: yaml([cmdLine('smoke-test', [process.execPath, 'verify.cjs'])]) });
+    fs.writeFileSync(path.join(h.home, 'package.json'), '{"type":"module"}');
+    fs.writeFileSync(path.join(h.repo, 'math.js'), 'module.exports = { clamp: value => value };\n');
+    fs.writeFileSync(path.join(h.repo, 'verify.cjs'), 'require("node:assert/strict").equal(require("./math.js").clamp(3), 3);\n');
+    gitIn(h.repo, 'add', 'math.js', 'verify.cjs');
+    gitIn(h.repo, 'commit', '-m', 'CommonJS smoke project');
+    addTask('T1', { directives: ['write src/feature.ts hi'] });
+    const r = await service!.waitForRun(service!.startRun({ task: 'T1' }).id);
+    expect(r.status).toBe('SUCCEEDED');
+    expect(r.workspacePath).toBe(path.join(h.config.worktreesDir, 'demo', r.id));
+    const report = await runIndependentVerification(store as Store, {
+      run: r, task: store!.tasks.get(r.projectId, r.taskId)!, project: project(),
+      actor: 'test', confirmed: true, dataDir: h.config.dataDir,
+    });
+    expect(report.status, report.checks?.[0]?.outputTail).toBe('PASS');
+    expect(fs.existsSync(path.join(workspaceRoot(h.home), 'verify-worktrees', report.id))).toBe(false);
+    expect(gitIn(h.repo, 'status', '--porcelain')).toBe('');
   });
 
   it('INCONCLUSIVE: a command that rewrites the pinned checkout is never reported PASS', async () => {

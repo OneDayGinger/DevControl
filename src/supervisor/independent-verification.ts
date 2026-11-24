@@ -6,11 +6,12 @@ import { isTerminalRunStatus, type Run } from '../domain/run.js';
 import type { Task } from '../domain/task.js';
 import { addWorktree, git, worktreeTreeHash } from '../git/git.js';
 import { createVerificationCheckpoint } from '../git/checkpoint.js';
+import { assertCleanWorkspaceParents, workspaceRoot } from '../git/workspace-layout.js';
 import { defaultTreeKiller } from '../runner/process-manager.js';
 import { OUTPUT_TAIL, runCommand } from './deterministic-checks.js';
 import type { Store } from '../storage/store.js';
 import type { IndependentCheckResult, IndependentVerification } from '../storage/verification-repository.js';
-import { ConflictError, ValidationError } from '../util/errors.js';
+import { ConfigError, ConflictError, ValidationError } from '../util/errors.js';
 import { redactString } from '../util/redact.js';
 import { isoNow } from '../util/time.js';
 
@@ -132,7 +133,9 @@ export async function runIndependentVerification(
         blockDetail = 'project.yaml defines no verification.commands; independent verification has nothing authorized to run';
       } else {
         branchName = `devcontrol/verify/${id}`;
-        verifyWorkspace = path.join(input.dataDir, 'verify-worktrees', id);
+        const target = path.join(workspaceRoot(path.dirname(input.dataDir)), 'verify-worktrees', id);
+        assertCleanWorkspaceParents(target);
+        verifyWorkspace = target;
         await addWorktree(project.repoPath, verifyWorkspace, branchName, checkpoint.checkpointCommit);
 
         const killer = defaultTreeKiller();
@@ -202,8 +205,8 @@ export async function runIndependentVerification(
       }
     }
   } catch (err) {
-    status = 'INCONCLUSIVE';
-    blockReason = 'INTERNAL_ERROR';
+    status = err instanceof ConfigError ? 'BLOCKED' : 'INCONCLUSIVE';
+    blockReason = err instanceof ConfigError ? 'WORKSPACE_ENVIRONMENT' : 'INTERNAL_ERROR';
     blockDetail = (err as Error).message ?? String(err);
   } finally {
     if (verifyWorkspace) {

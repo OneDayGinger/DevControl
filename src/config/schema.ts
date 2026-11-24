@@ -3,6 +3,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { parse as parseYaml } from 'yaml';
 import { ConfigError } from '../util/errors.js';
+import { workspaceRoot } from '../git/workspace-layout.js';
 import { formatZodIssues } from '../util/zod.js';
 
 const booleanFromEnv = z
@@ -156,7 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd = process.c
     dbPath: e.DEVCONTROL_DB_PATH
       ? path.resolve(home, e.DEVCONTROL_DB_PATH)
       : path.join(dataDir, 'devcontrol.db'),
-    worktreesDir: path.join(dataDir, 'worktrees'),
+    worktreesDir: path.join(workspaceRoot(home), 'worktrees'),
     daemonInfoPath: path.join(dataDir, 'daemon.json'),
     daemonLogPath: path.join(dataDir, 'daemon.log'),
     port: e.DEVCONTROL_PORT ?? DEFAULT_PORT,

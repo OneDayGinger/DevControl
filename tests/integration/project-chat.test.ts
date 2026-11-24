@@ -5,6 +5,10 @@
 import crypto from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Daemon } from '../../src/daemon/server.js';
+import path from 'node:path';
+import { BudgetLedger } from '../../src/supervisor/budget-guard.js';
+import { MODE_MODEL } from '../../src/supervisor/policy.js';
+import { fakeOpenAI } from '../supervisor-helpers.js';
 import { loadSupervisorConfig, supervisorEnv } from '../../src/supervisor/config.js';
 import { FakeSupervisorAdapter } from '../../src/supervisor/fake-adapter.js';
 import { silentLogger } from '../../src/util/logger.js';
@@ -75,6 +79,56 @@ afterEach(async () => {
 });
 
 describe('DC-V2-06.1: project-scoped chat over HTTP (offline)', () => {
+  it('DC-V2-10.1: old project chat reservations count globally but do not exhaust a real Task quota', async () => {
+    home = makeHome({ projectYaml: ['externalReview: { enabled: true }'], env: {
+      DEVCONTROL_SUPERVISOR_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-offline-chat-test-key',
+      DEVCONTROL_GPT_OP_MAX_REQUESTS_24H: '3',
+    } });
+    const sup = loadSupervisorConfig(supervisorEnv(home.home, home.env));
+    const ledger = BudgetLedger.open(sup.ledgerPath, { create: true, markerPath: path.join(home.config.dataDir, 'gpt-ledger.json') })!;
+    for (let i = 0; i < 2; i++) {
+      const r = ledger.reserve({ mode: 'operational', model: MODE_MODEL.operational, requestKind: 'ASK', projectId: 'demo', taskId: '__project_chat__', inputTokens: 1000, maxOutputTokens: 200 }, sup.operationalLimits);
+      ledger.consume(r.id);
+    }
+    ledger.close();
+    const transport = fakeOpenAI({ output: () => ({ summary: 'offline plan', tasks: [{ id: 'A', title: 'change app', objective: 'update file', dependencies: [], contextFiles: ['src/app.txt'], allowedPaths: ['src/app.txt'], acceptanceCriteria: ['file updated'], outOfScope: ['other files'], worker: { preferred: 'sonnet', complexity: 'low', maxTurns: 10, maxBudgetUsd: 0.5 } }] }) });
+    const d = await Daemon.start({ config: home.config, logger: silentLogger, port: 0, env: home.env, supervisor: sup, openaiFetch: transport.fetch });
+    daemon = d;
+    const fields = { text: 'plan a small change', intent: 'PLAN', contextFiles: ['src/app.txt'] };
+    const submit = async () => {
+      const p = await api('POST', '/projects/demo/chat/preview', fields);
+      expect(p.status).toBe(200);
+      const r = await api('POST', '/projects/demo/chat/messages', { ...requestBody(fields.text, p.body.manifestHash), ...fields });
+      expect(r.status).toBe(202);
+      return d.projectChat.waitFor(r.body.request.id);
+    };
+    expect((await submit()).status).toBe('COMPLETED');
+    expect((await api('GET', '/projects/demo/chat')).body.plans).toHaveLength(1);
+    const blocked = await submit();
+    expect(blocked.status).toBe('BLOCKED');
+    expect(blocked.blockDetail).toContain('24h limit');
+    expect(transport.calls).toHaveLength(1);
+    const status = await api('GET', '/supervisor/status?project=demo');
+    expect(status.body.ledger.meters.operational).toMatchObject({ last24h: 3, taskRequests: null });
+  });
+
+  it('DC-V2-10.1: HTTP 401 locks further project chat calls until daemon restart', async () => {
+    home = makeHome({ projectYaml: ['externalReview: { enabled: true }'], env: {
+      DEVCONTROL_SUPERVISOR_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-offline-chat-test-key',
+    } });
+    const transport = fakeOpenAI({ mode: 'http-401' });
+    const d = await Daemon.start({ config: home.config, logger: silentLogger, port: 0, env: home.env, supervisor: loadSupervisorConfig(supervisorEnv(home.home, home.env)), openaiFetch: transport.fetch });
+    daemon = d;
+    const first = await send('first chat');
+    expect(await d.projectChat.waitFor(first.r.body.request.id)).toMatchObject({ status: 'FAILED', errorCode: 'HTTP_401' });
+    const second = await send('second chat');
+    expect(second.p.body.wouldBlock.reason).toBe('AUTH_REJECTED');
+    expect(second.r.body.request).toMatchObject({ status: 'BLOCKED', blockReason: 'AUTH_REJECTED' });
+    expect(transport.calls).toHaveLength(1);
+    const status = await api('GET', '/supervisor/status?project=demo');
+    expect(status.body.ledger.meters.operational.last24h).toBe(1);
+  });
+
   it('a project with no Tasks can send and retrieve a fake conversation, persisted after daemon restart', async () => {
     const d = await start();
     expect(d.store.tasks.list({ projectId: 'demo' })).toHaveLength(0);

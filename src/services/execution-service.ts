@@ -5,6 +5,7 @@ import { literalFilePath, type ParallelReservation } from '../runner/multiplexin
 import fs from 'node:fs';
 import path from 'node:path';
 import { type AppConfig, canonicalPath, type ProjectConfig } from '../config/schema.js';
+import { assertCleanWorkspaceParents } from '../git/workspace-layout.js';
 import type { NewRunEvent, RunEventType } from '../domain/event.js';
 import {
   isTerminalRunStatus,
@@ -692,6 +693,7 @@ export class ExecutionService {
       const branchName = `devcontrol/${task.id}/${runId.slice(0, 8)}`;
 
       workspacePath = path.join(this.deps.config.worktreesDir, project.id, runId);
+      assertCleanWorkspaceParents(workspacePath);
       await addWorktree(project.repoPath, workspacePath, branchName, baseCommit);
       this.store.runs.update(runId, { workspacePath, branchName, baseCommit });
       if (handle.stopReason) return await this.finishWithoutProcess(handle);

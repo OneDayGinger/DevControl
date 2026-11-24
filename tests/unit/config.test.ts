@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_PORT, loadConfig, loadProjectConfigs, readProjectFile } from '../../src/config/schema.js';
 import { ConfigError } from '../../src/util/errors.js';
+import { assertCleanWorkspaceParents, workspaceRoot } from '../../src/git/workspace-layout.js';
 import { rmrf, tempDir } from '../helpers.js';
 
 describe('loadConfig', () => {
@@ -10,9 +11,23 @@ describe('loadConfig', () => {
     const cfg = loadConfig({}, '/work/dc');
     expect(cfg.home).toBe(path.resolve('/work/dc'));
     expect(cfg.dbPath).toBe(path.join(cfg.home, 'data', 'devcontrol.db'));
+    expect(cfg.worktreesDir).toBe(path.join(path.dirname(cfg.home), 'dc-workspaces', 'worktrees'));
     expect(cfg.port).toBe(DEFAULT_PORT);
     expect(cfg.defaultTimeoutSeconds).toBe(3600);
     expect(cfg.skipAuthCheck).toBe(false);
+  });
+
+  it('rejects inherited Node package scopes before creating an external worktree', () => {
+    const base = tempDir();
+    try {
+      const target = path.join(workspaceRoot(path.join(base, 'home')), 'verify-worktrees', 'example');
+      expect(() => assertCleanWorkspaceParents(target)).not.toThrow();
+      fs.writeFileSync(path.join(base, 'package.json'), '{"type":"module"}');
+      expect(() => assertCleanWorkspaceParents(target)).toThrow(/inherited Node package/);
+      expect(fs.existsSync(target)).toBe(false);
+    } finally {
+      rmrf(base);
+    }
   });
 
   it('parses valid overrides and ignores empty strings', () => {

@@ -15,8 +15,6 @@ import { countTokensUpperBound } from './token-counter.js';
  */
 
 export const CHAT_CONTEXT_VERSION = 'project-chat-context-v1';
-/** Stable per-project accounting scope: the ledger's per-task quota becomes per-project-chat. */
-export const CHAT_TASK_SCOPE = '__project_chat__';
 
 const MAX_TASKS = 8;
 const MAX_RUNS = 8;

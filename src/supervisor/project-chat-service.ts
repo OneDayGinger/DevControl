@@ -11,7 +11,7 @@ import type { Logger } from '../util/logger.js';
 import { BudgetLedger, type Reservation } from './budget-guard.js';
 import type { SupervisorConfig } from './config.js';
 import type { EvidenceSnapshot } from './evidence-collector.js';
-import { CHAT_TASK_SCOPE, collectProjectChatContext, type ChatSnapshot } from './project-chat-context.js';
+import { collectProjectChatContext, type ChatSnapshot } from './project-chat-context.js';
 import { FAKE_MODEL, FakeSupervisorAdapter } from './fake-adapter.js';
 import { readKillSwitch } from './gpt-kill-switch.js';
 import { interpretResponse } from './interpret.js';
@@ -54,6 +54,8 @@ type Plan = { mode: 'fake' | 'operational'; model: string; maxInputTokens: numbe
 export class ProjectChatService {
   private readonly done = new Map<string, Promise<void>>();
   private ledger?: BudgetLedger;
+  // A rejected credential must not burn more chat reservations in this daemon.
+  private authRejected = false;
   readonly fake: FakeSupervisorAdapter;
 
   constructor(private readonly deps: ProjectChatDeps) {
@@ -89,6 +91,7 @@ export class ProjectChatService {
     if (this.sup.provider === 'fake') return;
     if (this.sup.configErrors.length) throw new BlockedError('MODEL_NOT_ALLOWED', this.sup.configErrors.join('; '));
     if (!this.sup.key.present) throw new BlockedError('KEY_MISSING', 'OPENAI_API_KEY is not configured for the daemon');
+    if (this.authRejected) throw new BlockedError('AUTH_REJECTED', 'OpenAI returned HTTP 401; verify the key and restart the daemon before sending another project chat request');
     if (project && !project.externalReview.enabled) {
       throw new BlockedError('EXTERNAL_TRANSFER_DENIED', `project ${project.id} has externalReview.enabled=false`);
     }
@@ -130,7 +133,7 @@ export class ProjectChatService {
       quotaNote:
         plan.mode === 'fake'
           ? 'fake provider: no external call, no cost'
-          : `consumes 1 GPT request from the project chat quota (scope ${CHAT_TASK_SCOPE}, same per-task cap as Task ASK/PROPOSE)`,
+          : 'consumes 1 operational GPT request; rolling, project cost, lifetime and global limits apply (no per-task quota for project chat)',
     };
   }
 
@@ -248,7 +251,7 @@ export class ProjectChatService {
             model: plan.model,
             requestKind: 'ASK',
             projectId: project.id,
-            taskId: CHAT_TASK_SCOPE,
+            // Project chat is not a Task. Historical rows retain their original scope.
             inputTokens: snap.inputTokens,
             maxOutputTokens: plan.maxOutputTokens,
           },
@@ -280,6 +283,7 @@ export class ProjectChatService {
         reservationId: reservation?.id,
       });
     } catch (err) {
+      if (plan.mode === 'operational' && err instanceof ProviderError && err.httpStatus === 401) this.authRejected = true;
       const sent = err instanceof ProviderError ? err.sent : (err as { sent?: boolean }).sent ?? plan.mode !== 'fake';
       if (reservation && ledger) {
         if (sent) ledger.consume(reservation.id, err instanceof ProviderError ? err.providerRequestId : undefined);

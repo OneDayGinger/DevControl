@@ -162,16 +162,17 @@ export type WorktreeCandidate = {
  */
 export async function worktreeCandidates(store: Store, config: AppConfig, p: ProjectConfig): Promise<WorktreeCandidate[]> {
   const out: WorktreeCandidate[] = [];
-  const root = path.resolve(config.worktreesDir, p.id);
+  const roots = [path.resolve(config.worktreesDir, p.id), path.resolve(config.dataDir, 'worktrees', p.id)];
   const activePlans = new Set(store.automation.listPlans({ projectId: p.id }).filter((pl) => !['COMPLETED', 'CANCELLED', 'FAILED'].includes(pl.status)).map((pl) => pl.id));
   for (const w of await listWorktrees(p.repoPath)) {
     const wp = path.resolve(w.path);
-    if (!wp.toLowerCase().startsWith(root.toLowerCase() + path.sep.toLowerCase()) && wp.toLowerCase() !== root.toLowerCase()) continue;
+    if (!roots.some(root => wp.toLowerCase().startsWith(root.toLowerCase() + path.sep.toLowerCase()))) continue;
     const runId = path.basename(wp);
     const run = store.runs.get(runId);
     const reasons: string[] = [];
     if (!run) reasons.push('not a recorded DevControl run (kept)');
     else {
+      if (run.projectId !== p.id || !run.workspacePath || path.resolve(run.workspacePath).toLowerCase() !== wp.toLowerCase()) reasons.push('recorded workspace path or project mismatch (kept)');
       if (['CREATED', 'STARTING', 'RUNNING', 'STOPPING'].includes(run.status)) reasons.push('run is active');
       if (run.status === 'INTERRUPTED') reasons.push('interrupted run (recovery evidence)');
       const planId = store.automation.planForRun(run.id);

@@ -76,6 +76,13 @@ export class FakeSupervisorAdapter implements SupervisorAdapter {
     if (mode === 'schema-error')
       return { ...base, status: 'completed', outputText: '{"verdict":"MAYBE","summary":1}' };
 
+    if (c.schemaName === 'devcontrol_project_plan') {
+      const m = /<context>\n([\s\S]*)\n<\/context>/.exec(c.user);
+      const ctx = JSON.parse(m?.[1] ?? '{}') as { planner?: { inventory: string[] } };
+      const file = ctx.planner?.inventory[0];
+      const tasks = file ? [{ id: 'T1', title: 'Fake scoped task', objective: 'Offline simulation only', dependencies: [], contextFiles: [file], allowedPaths: [file], acceptanceCriteria: ['Verify expected behavior independently'], outOfScope: ['All other files'], worker: { preferred: 'auto', complexity: 'low', maxTurns: 8, maxBudgetUsd: 0.5 } }] : [];
+      return { ...base, status: 'completed', outputText: JSON.stringify({ summary: 'Fake project plan — offline simulation, no actual GPT reasoning.', tasks }) };
+    }
     // Project-chat snapshots use <context> and a separate <human_message>, not Task <evidence>.
     // Keep the fake provider useful for real UI/integration tests without pretending it is OpenAI.
     const projectChatQuestion = /<human_message>\n([^\n]*)\n<\/human_message>/.exec(c.user);

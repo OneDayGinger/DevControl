@@ -8,7 +8,7 @@ import { Daemon } from '../../src/daemon/server.js';
 import { loadSupervisorConfig, supervisorEnv } from '../../src/supervisor/config.js';
 import { FakeSupervisorAdapter } from '../../src/supervisor/fake-adapter.js';
 import { silentLogger } from '../../src/util/logger.js';
-import { makeHome, type TestHome } from '../helpers.js';
+import { gitIn, makeHome, type TestHome } from '../helpers.js';
 
 let home: TestHome | undefined;
 let daemon: Daemon | undefined;
@@ -155,4 +155,63 @@ describe('DC-V2-06.1: project-scoped chat over HTTP (offline)', () => {
     expect(history.body.messages).toHaveLength(1);
     expect(history.body.messages[0].role).toBe('human');
   });
+  it('creates and approves an immutable plan, never creates Tasks or Runs, and persists across restart', async () => {
+    const d = await start();
+    const text = '개발 계획 작성';
+    const fields = { text, intent: 'PLAN', contextFiles: ['src/app.txt'] };
+    const p = await api('POST','/projects/demo/chat/preview',fields);
+    expect(p.status).toBe(200);
+    expect(p.body.plannerPayload).toContain('line 1');
+    expect(p.body.plannerPayload).not.toContain('PLACEHOLDER=1');
+    expect(fake?.calls).toBe(0);
+    const denied = await api('POST','/projects/demo/chat/messages',{...requestBody(text,p.body.manifestHash),intent:'CHAT'});
+    expect(denied.status).toBe(409);
+    const r = await api('POST','/projects/demo/chat/messages',{...requestBody(text,p.body.manifestHash),...fields});
+    expect(r.status).toBe(202);
+    expect((await d.projectChat.waitFor(r.body.request.id)).status).toBe('COMPLETED');
+    const thread = await api('GET','/projects/demo/chat');
+    expect(thread.body.plans).toHaveLength(1);
+    const plan = thread.body.plans[0];
+    expect(plan.status).toBe('DRAFT');
+    expect(plan.provider).toBe('fake');
+    const url = `/projects/demo/plans/${plan.id}/approve`;
+    expect((await api('POST',url,{hash:plan.hash,confirm:false,actor:'dashboard'})).status).toBe(400);
+    expect((await api('POST',url,{hash:'0'.repeat(64),confirm:true,actor:'dashboard'})).status).toBe(409);
+    const approved = await api('POST',url,{hash:plan.hash,confirm:true,actor:'dashboard'});
+    expect(approved.status).toBe(200);
+    expect(approved.body.plan.status).toBe('APPROVED');
+    expect(d.store.tasks.list({projectId:'demo'})).toHaveLength(0);
+    expect(d.store.runs.list({projectId:'demo'})).toHaveLength(0);
+    expect(fake?.calls).toBe(1);
+    await d.stop(); daemon = undefined; await start();
+    expect((await api('GET','/projects/demo/chat')).body.plans[0]).toEqual(approved.body.plan);
+    expect(fake?.calls).toBe(0);
+  });
+
+  it('refuses protected context and blocks a plan while GPT is disabled', async () => {
+    await start(true);
+    const bad = await api('POST','/projects/demo/chat/preview',{text:'plan',intent:'PLAN',contextFiles:['.env']});
+    expect(bad.status).toBe(400);
+    const fields = {text:'plan',intent:'PLAN'};
+    const p = await api('POST','/projects/demo/chat/preview',fields);
+    expect(p.status).toBe(200);
+    const r = await api('POST','/projects/demo/chat/messages',{...requestBody(fields.text,p.body.manifestHash),...fields});
+    expect(r.body.request.status).toBe('BLOCKED');
+    expect(fake?.calls).toBe(0);
+    expect((await api('GET','/projects/demo/chat')).body.plans).toHaveLength(0);
+  });
+
+  it('rejects stale plans after the base moves without calling a model again', async () => {
+    const d = await start();
+    const fields = {text:'plan',intent:'PLAN'};
+    const p = await api('POST','/projects/demo/chat/preview',fields);
+    const r = await api('POST','/projects/demo/chat/messages',{...requestBody(fields.text,p.body.manifestHash),...fields});
+    expect((await d.projectChat.waitFor(r.body.request.id)).status).toBe('COMPLETED');
+    const plan = (await api('GET','/projects/demo/chat')).body.plans[0];
+    gitIn(home!.repo,'commit','--allow-empty','-m','base changed');
+    const result = await api('POST',`/projects/demo/plans/${plan.id}/approve`,{hash:plan.hash,confirm:true,actor:'dashboard'});
+    expect(result.status).toBe(409);
+    expect(fake?.calls).toBe(1);
+  });
+
 });

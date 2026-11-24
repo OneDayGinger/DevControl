@@ -596,6 +596,25 @@ export const MIGRATIONS: readonly string[] = [
   CREATE TRIGGER project_chat_messages_no_delete BEFORE DELETE ON project_chat_messages
     BEGIN SELECT RAISE(ABORT, 'append-only'); END;
   `,
+  /* 9: DC-V2-07 immutable project planning, no execution authorization. */ `
+  ALTER TABLE project_chat_requests ADD COLUMN intent TEXT NOT NULL DEFAULT 'CHAT' CHECK (intent IN ('CHAT','PLAN'));
+  CREATE TABLE project_plans (
+    id TEXT PRIMARY KEY REFERENCES project_chat_requests(id),
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    approved_by TEXT,
+    CHECK ((approved_at IS NULL) = (approved_by IS NULL))
+  );
+  CREATE INDEX project_plans_by_project ON project_plans(project_id, created_at);
+  CREATE TRIGGER project_plans_no_delete BEFORE DELETE ON project_plans
+    BEGIN SELECT RAISE(ABORT, 'append-only'); END;
+  CREATE TRIGGER project_plans_immutable BEFORE UPDATE ON project_plans
+    WHEN OLD.approved_at IS NOT NULL OR NEW.approved_at IS NULL OR NEW.id <> OLD.id
+      OR NEW.project_id <> OLD.project_id OR NEW.payload <> OLD.payload OR NEW.created_at <> OLD.created_at
+    BEGIN SELECT RAISE(ABORT, 'immutable plan'); END;
+  `,
 ];
 
 export type OpenOptions = { readonly?: boolean; busyTimeoutMs?: number };

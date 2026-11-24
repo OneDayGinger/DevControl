@@ -80,10 +80,11 @@ export function TransferDialog(props: {
                     ? `diff ${f.hunks}개 hunk`
                     : f.diff === 'PARTIAL'
                       ? `일부 (${f.hunks} hunk)`
-                      : '내용 제외'}
+                      : f.diff === 'SNIPPET' ? '소스 앞부분 포함' : '내용 제외'}
                 </li>
               ))}
             </ul>
+            {preview.plannerPayload ? <details open><summary>실제 전송 데이터 (마스킹 적용)</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>{preview.plannerPayload}</pre></details> : null}
             {preview.manifest.omitted.length ? (
               <>
                 <h4>제외된 자료</h4>

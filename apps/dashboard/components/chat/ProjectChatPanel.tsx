@@ -26,6 +26,12 @@ const CHAT_LEDGER_SCOPE = '__project_chat__';
 export function ProjectChatPanel({ projectId }: { projectId: string }) {
   const csrf = useCsrf();
   const [text, setText] = useState('');
+  const [intent, setIntent] = useState<'CHAT' | 'PLAN'>('CHAT');
+  const [sourceFiles, setSourceFiles] = useState('');
+  const [approvalError, setApprovalError] = useState('');
+  const [approving, setApproving] = useState(false);
+  const sourcePaths = sourceFiles.split(/\r?\n/).map(p => p.trim()).filter(Boolean);
+  const requestFields = { text, intent, ...(intent === 'PLAN' ? { contextFiles: sourcePaths } : {}) };
   const status = useApi<SupervisorStatusDTO>(
     `supervisor/status?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(CHAT_LEDGER_SCOPE)}`,
     4000,
@@ -65,10 +71,47 @@ export function ProjectChatPanel({ projectId }: { projectId: string }) {
         .slice(0, 3)
         .map((r) => (
           <div key={r.id} className="notice notice-warn small" data-testid="project-chat-blocked">
-            {STATUS_LABEL[r.status]?.text}: {r.blockReason ? BLOCK_LABEL[r.blockReason] ?? r.blockReason : r.errorCode}
+            {STATUS_LABEL[r.status]?.text}: {r.blockReason ? BLOCK_LABEL[r.blockReason] ?? r.blockReason : r.errorCode} {r.errorMessage ?? r.blockDetail ?? ''}
           </div>
         ))}
 
+      <section data-testid="project-plans">
+        <h3>개발 계획</h3>
+        <p className="muted small">계획 승인은 Task 실행, 외부 호출, Git 변경 승인이 아닙니다. 실행기는 후속 단계에서 연결됩니다.</p>
+        {approvalError ? <div className="notice notice-bad">{approvalError}</div> : null}
+        {thread.data?.plans?.map(plan => (
+          <article key={plan.id} className="notice" data-testid="project-plan">
+            <h4>{plan.output.summary}</h4>
+            <Badge tone={plan.status === 'APPROVED' ? 'active' : 'neutral'}>{plan.status}</Badge>{' '}
+            <span className="muted small">{plan.provider === 'fake' ? 'Fake — 오프라인 모의 계획' : plan.provider} · base {plan.baseCommit.slice(0, 12)}</span>
+            <p className="small">실행 순서: {plan.layers.map(layer => layer.join(' + ')).join(' → ')}</p>
+            {plan.output.tasks.map(task => (
+              <div key={task.id}>
+                <h4>{task.id}: {task.title}</h4>
+                <p>{task.objective}</p>
+                <p className="small">선행: {task.dependencies.join(', ') || '없음'} · {task.worker.preferred} / {task.worker.complexity} · 최대 {task.worker.maxTurns}턴 / ${task.worker.maxBudgetUsd} (제안 한도)</p>
+                <p className="small">읽기 컨텍스트: {task.contextFiles.join(', ') || '없음'}</p>
+                <p className="small">수정 허용: {task.allowedPaths.join(', ')}</p>
+                <strong className="small">완료 기준</strong><ul>{task.acceptanceCriteria.map((c,i) => <li key={i}>{c}</li>)}</ul>
+                <strong className="small">제외 범위</strong><ul>{task.outOfScope.map((c,i) => <li key={i}>{c}</li>)}</ul>
+              </div>
+            ))}
+            <p className="small">계획 합계 제안 한도: ${plan.output.tasks.reduce((n,t) => n+t.worker.maxBudgetUsd, 0).toFixed(2)} (GPT 계획 호출 비용 별도)</p>
+            {plan.status === 'DRAFT' ? <button className="btn" disabled={approving} data-testid="project-plan-approve" onClick={async () => {
+              if (!window.confirm('이 계획의 내용만 승인합니다. Claude/Qwen 실행이나 병합은 발생하지 않습니다. 승인할까요?')) return;
+              setApproving(true); setApprovalError('');
+              try { await apiPost(`projects/${encodeURIComponent(projectId)}/plans/${encodeURIComponent(plan.id)}/approve`, { hash: plan.hash, confirm: true }, csrf); await thread.reload(); }
+              catch (err) { setApprovalError((err as { message?: string }).message ?? String(err)); }
+              finally { setApproving(false); }
+            }}>계획 승인 (실행 없음)</button> : <p className="small">승인: {plan.approvedAt ? formatTime(plan.approvedAt) : ''}</p>}
+          </article>
+        ))}
+      </section>
+      <label className="row">요청 유형 <select value={intent} onChange={e => setIntent(e.target.value === 'PLAN' ? 'PLAN' : 'CHAT')} data-testid="project-chat-intent"><option value="CHAT">일반 대화</option><option value="PLAN">개발 계획 생성</option></select></label>
+      {intent === 'PLAN' ? <label>추가 소스 컨텍스트 (선택, 최대 3개, 줄마다 정확한 Git 상대 경로)
+        <textarea value={sourceFiles} onChange={e => setSourceFiles(e.target.value)} placeholder="src/example.ts" data-testid="project-plan-context-files" />
+        <span className="muted small">커밋된 파일의 앞 1200자만 전달. 파일 목록과 실제 전송 내용을 확인한 뒤 동의하세요.</span>
+      </label> : null}
       <div className="row">
         <textarea
           value={text}
@@ -78,13 +121,13 @@ export function ProjectChatPanel({ projectId }: { projectId: string }) {
           data-testid="project-chat-text"
         />
         <TransferDialog
-          label="보내기"
+          label={intent === 'PLAN' ? '계획 요청' : '보내기'}
           title="프로젝트 채팅 — 전송 내용 확인"
           testId="project-chat-send"
-          disabled={!text.trim()}
-          loadPreview={() => apiPost<PreviewDTO>(`projects/${encodeURIComponent(projectId)}/chat/preview`, { text }, csrf)}
+          disabled={!text.trim() || (intent === 'PLAN' && sourcePaths.length > 3)}
+          loadPreview={() => apiPost<PreviewDTO>(`projects/${encodeURIComponent(projectId)}/chat/preview`, requestFields, csrf)}
           submit={async (p) => {
-            await apiPost(`projects/${encodeURIComponent(projectId)}/chat/messages`, { text, ...p }, csrf);
+            await apiPost(`projects/${encodeURIComponent(projectId)}/chat/messages`, { ...requestFields, ...p }, csrf);
             setText('');
             await thread.reload();
           }}

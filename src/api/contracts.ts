@@ -7,6 +7,38 @@
  */
 import { z } from 'zod';
 
+// ---- DC-V2-07: shared project-plan schemas (Node and dashboard) ----
+const text = (max: number) => z.string().min(1).max(max);
+const file = text(240);
+export const PlannedTaskSchema = z.strictObject({
+  id: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,31}$/),
+  title: text(120), objective: text(500),
+  dependencies: z.array(text(32)).max(3),
+  contextFiles: z.array(file).max(8),
+  allowedPaths: z.array(file).min(1).max(8),
+  acceptanceCriteria: z.array(text(250)).min(1).max(5),
+  outOfScope: z.array(text(250)).min(1).max(5),
+  worker: z.strictObject({
+    preferred: z.enum(['sonnet', 'qwen', 'native', 'auto']),
+    complexity: z.enum(['low', 'medium', 'high']),
+    maxTurns: z.number().int().min(1).max(30),
+    maxBudgetUsd: z.number().min(0).max(3),
+  }),
+});
+export const ProjectPlanOutputSchema = z.strictObject({
+  summary: text(600),
+  tasks: z.array(PlannedTaskSchema).max(3),
+});
+export const ProjectPlanSchema = z.strictObject({
+  id: z.string(), projectId: z.string(), baseCommit: z.string(), policyHash: z.string(),
+  hash: z.string(), provider: z.string(), createdAt: z.string(),
+  status: z.enum(['DRAFT', 'APPROVED']), approvedAt: z.string().nullable(), approvedBy: z.string().nullable(),
+  output: ProjectPlanOutputSchema, layers: z.array(z.array(z.string())),
+});
+export type ProjectPlanOutput = z.infer<typeof ProjectPlanOutputSchema>;
+export type ProjectPlan = z.infer<typeof ProjectPlanSchema>;
+
+
 export const TaskStatusSchema = z.enum([
   'PENDING',
   'READY',
@@ -272,6 +304,7 @@ export const PreviewResponse = z.looseObject({
   maxReservationUsd: z.number(),
   inputTokensUpperBound: z.number(),
   wouldBlock: z.object({ reason: z.string(), detail: z.string() }).nullable(),
+  plannerPayload: z.string().optional(),
 });
 export const ReviewRequestSchema = z.looseObject({
   id: z.string(),
@@ -350,7 +383,9 @@ export const ProjectChatThreadResponse = z.looseObject({
   projectId: z.string(),
   messages: z.array(ChatMessageSchema),
   requests: z.array(ChatRequestSchema),
+  plans: z.array(ProjectPlanSchema).optional(),
 });
+export const ProjectPlanApprovalResponse = z.object({ plan: ProjectPlanSchema });
 export const SubmitChatMessageResponse = z.object({ request: ChatRequestSchema, created: z.boolean() });
 
 export type ChatRequestDTO = z.infer<typeof ChatRequestSchema>;

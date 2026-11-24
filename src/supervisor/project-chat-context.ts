@@ -4,6 +4,7 @@ import type { Store } from '../storage/store.js';
 import { redactString, redactValue } from '../util/redact.js';
 import { stableStringify } from './evidence-collector.js';
 import { jsonSchemaFor, type RefIndex } from './review-schema.js';
+import { PLAN_PROMPT, plannerSchema, type PlannerContext } from './project-planner.js';
 import { countTokensUpperBound } from './token-counter.js';
 
 /**
@@ -36,6 +37,7 @@ export type ChatContextPayload = {
   history: { ref: string; role: 'human' | 'assistant'; content: string }[];
   human: { message: string };
   limitations: string[];
+  planner?: PlannerContext;
 };
 
 export type ChatManifest = {
@@ -46,7 +48,7 @@ export type ChatManifest = {
     runs: number;
     verifications: number;
     history: number;
-    files: never[];
+    files: { path: string; diff: string; hunks: number }[];
   };
   omitted: { item: string; reason: string }[];
   limitations: string[];
@@ -94,6 +96,7 @@ export type CollectChatContextOptions = {
   project: ProjectConfig;
   text: string;
   maxInputTokens: number;
+  planner?: PlannerContext;
 };
 
 /** Pure, synchronous: everything here is already in SQLite (no filesystem/git reads). */
@@ -136,10 +139,16 @@ export function collectProjectChatContext(store: Store, opts: CollectChatContext
     history,
     human: { message: clip(safeText, 1000) },
     limitations,
+    ...(opts.planner ? { planner: opts.planner } : {}),
   };
 
-  const schema = jsonSchemaFor('ASK');
-  const fixedTokens = countTokensUpperBound(CHAT_SYSTEM_PROMPT) + countTokensUpperBound(JSON.stringify(schema)) + OVERHEAD_MARGIN;
+  const schema = opts.planner ? plannerSchema() : jsonSchemaFor('ASK');
+  const system = opts.planner ? PLAN_PROMPT : CHAT_SYSTEM_PROMPT;
+  if (opts.planner) {
+    limitations.push('Planning from committed Git base only; uncommitted changes excluded. Only explicitly selected source snippets are sent.');
+    if (opts.planner.omittedFileCount) limitations.push(`${opts.planner.omittedFileCount} eligible paths omitted from bounded inventory.`);
+  }
+  const fixedTokens = countTokensUpperBound(system) + countTokensUpperBound(JSON.stringify(schema)) + OVERHEAD_MARGIN;
   const budget = opts.maxInputTokens - fixedTokens;
   const size = () => countTokensUpperBound(userMessage(JSON.stringify(redactValue(payload)), safeText));
 
@@ -161,9 +170,9 @@ export function collectProjectChatContext(store: Store, opts: CollectChatContext
   const safe = redactValue(payload) as ChatContextPayload;
   const contextJson = JSON.stringify(safe);
   const user = userMessage(contextJson, safeText);
-  const inputTokens = countTokensUpperBound(CHAT_SYSTEM_PROMPT) + countTokensUpperBound(user) + countTokensUpperBound(JSON.stringify(schema));
+  const inputTokens = countTokensUpperBound(system) + countTokensUpperBound(user) + countTokensUpperBound(JSON.stringify(schema));
   // The confirmation fingerprint binds BOTH context and the precise human text being sent.
-  const evidenceHash = sha256(stableStringify({ context: safe, humanTextHash: sha256(text) }));
+  const evidenceHash = sha256(stableStringify({ context: safe, humanTextHash: sha256(text), ...(opts.planner ? { intent: 'PLAN', system, schema } : {}) }));
 
   const refIndex: RefIndex = { exact: new Set<string>(['project']), hunks: new Map() };
   for (const t of safe.tasks) refIndex.exact.add(t.ref);
@@ -174,7 +183,7 @@ export function collectProjectChatContext(store: Store, opts: CollectChatContext
   const manifest: ChatManifest = {
     evidenceHash,
     projectId: project.id,
-    included: { tasks: safe.tasks.length, runs: safe.runs.length, verifications: safe.verifications.length, history: safe.history.length, files: [] },
+    included: { tasks: safe.tasks.length, runs: safe.runs.length, verifications: safe.verifications.length, history: safe.history.length, files: safe.planner?.inventory.map(path => ({ path, diff: safe.planner?.snippets.some(s => s.path === path) ? 'SNIPPET' : 'OMITTED', hunks: 0 })) ?? [] },
     omitted,
     limitations: [...safe.limitations],
     evidenceIncomplete: incomplete,
@@ -189,6 +198,6 @@ export function collectProjectChatContext(store: Store, opts: CollectChatContext
     refIndex,
     inputTokens,
     evidenceIncomplete: incomplete,
-    request: { system: CHAT_SYSTEM_PROMPT, user, schema },
+    request: { system, user, schema },
   };
 } // prettier-ignore

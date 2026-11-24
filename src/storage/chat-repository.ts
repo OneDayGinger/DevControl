@@ -37,6 +37,7 @@ export type ChatRequest = {
   id: string;
   projectId: string;
   idempotencyKey: string;
+  intent?: 'CHAT' | 'PLAN';
   manifestHash: string;
   provider: string;
   mode?: string;
@@ -71,6 +72,7 @@ const toRequest = (r: ReqRow): ChatRequest => ({
   id: r.id as string,
   projectId: r.project_id as string,
   idempotencyKey: r.idempotency_key as string,
+  intent: r.intent as 'CHAT' | 'PLAN',
   manifestHash: r.manifest_hash as string,
   provider: r.provider as string,
   mode: n(r.mode as string | null),
@@ -122,8 +124,8 @@ export class ChatRepository {
       this.db
         .prepare(
           `INSERT INTO project_chat_requests (id, project_id, idempotency_key, manifest_hash, provider, mode, model,
-             status, actor, human_input, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?)`,
+             status, actor, human_input, created_at, updated_at, intent)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -137,6 +139,7 @@ export class ChatRepository {
           r.humanInput ? redactString(r.humanInput) : null,
           now,
           now,
+          r.intent ?? 'CHAT',
         );
     } catch (err) {
       if (isUniqueViolation(err)) {

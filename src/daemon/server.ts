@@ -211,8 +211,10 @@ const TaskPreviewBody = z
     text: z.string().min(1).max(1000),
   })
   .strict();
-const ChatPreviewBody = z.object({ text: z.string().min(1).max(1000) }).strict();
-const ChatSendBody = SubmitBody.extend({ text: z.string().min(1).max(1000) }).strict();
+const ChatFields = { text: z.string().min(1).max(1000), intent: z.enum(['CHAT', 'PLAN']).optional(), contextFiles: z.array(z.string().min(1).max(240)).max(3).optional() };
+const ChatPreviewBody = z.object(ChatFields).strict();
+const ChatSendBody = SubmitBody.extend(ChatFields).strict();
+const ProjectPlanApproveBody = z.strictObject({ hash: z.string().regex(/^[a-f0-9]{64}$/), confirm: z.boolean(), actor: z.enum(['dashboard','api','cli']) });
 
 const statusFor = (err: DevControlError): number =>
   ({ NOT_FOUND: 404, VALIDATION_ERROR: 400, CONFLICT: 409, INVALID_TRANSITION: 409 })[err.code as string] ??
@@ -857,7 +859,12 @@ export class Daemon {
       }),
       route('POST', '/projects/:id/chat/preview', async ({ send, params, req }) => {
         const body = parseBody(ChatPreviewBody, await readJson(req));
-        send(200, await this.projectChat.preview(params.id as string, body.text));
+        send(200, await this.projectChat.preview(params.id as string, body.text, body));
+      }),
+      route('POST', '/projects/:id/plans/:planId/approve', async ({ send, params, req }) => {
+        this.ops.assertNotMaintenance('project plan approval');
+        const body = parseBody(ProjectPlanApproveBody, await readJson(req));
+        send(200, { plan: this.projectChat.approvePlan(params.id as string, params.planId as string, body.hash, body.confirm, body.actor) });
       }),
       route('POST', '/projects/:id/chat/messages', async ({ send, params, req }) => {
         const body = parseBody(ChatSendBody, await readJson(req));

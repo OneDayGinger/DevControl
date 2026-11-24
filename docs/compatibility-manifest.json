@@ -47,6 +47,7 @@
     "POST /api/ops/backups/preview",
     "POST /api/projects/:id/chat/messages",
     "POST /api/projects/:id/chat/preview",
+    "POST /api/projects/:id/plans/:planId/approve",
     "POST /api/reviews/:id/cancel",
     "POST /api/runs",
     "POST /api/runs/:id/checks",
@@ -111,6 +112,7 @@
     "POST ops/backups/preview",
     "POST projects/:id/chat/messages",
     "POST projects/:id/chat/preview",
+    "POST projects/:id/plans/:planId/approve",
     "POST reviews/:id/cancel",
     "POST runs",
     "POST runs/:id/checks",
@@ -258,6 +260,12 @@
       "tables": [
         "project_chat_messages",
         "project_chat_requests"
+      ]
+    },
+    {
+      "version": 9,
+      "tables": [
+        "project_plans"
       ]
     }
   ],

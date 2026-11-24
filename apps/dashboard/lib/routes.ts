@@ -264,16 +264,23 @@ export const BFF_ROUTES: BffRoute[] = [
     method: 'POST',
     pattern: 'projects/:id/chat/preview',
     daemon: (p) => `/projects/${p.id}/chat/preview`,
-    body: ['text'],
+    body: ['text', 'intent', 'contextFiles'],
     schema: C.PreviewResponse,
   },
   {
     method: 'POST',
     pattern: 'projects/:id/chat/messages',
     daemon: (p) => `/projects/${p.id}/chat/messages`,
-    body: ['text', ...SUBMIT],
+    body: ['text', 'intent', 'contextFiles', ...SUBMIT],
     actor: true,
     schema: C.SubmitChatMessageResponse,
+  },
+  {
+    method: 'POST',
+    pattern: 'projects/:id/plans/:planId/approve',
+    daemon: (p) => `/projects/${p.id}/plans/${p.planId}/approve`,
+    body: ['hash', 'confirm'], actor: true,
+    schema: C.ProjectPlanApprovalResponse,
   },
   // ---- v4: supervised automation (every gate is a human action; the BFF stamps the actor) ----
   {

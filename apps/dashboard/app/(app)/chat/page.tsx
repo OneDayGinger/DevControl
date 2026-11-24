@@ -109,7 +109,7 @@ function ChatView() {
             <Status loading={status.loading} error={status.error} />
           )}
 
-          <ProjectChatPanel projectId={projectId} />
+          <ProjectChatPanel key={projectId} projectId={projectId} />
 
           {!taskId ? (
             <Empty>작업을 선택하면 해당 작업의 Run 상태·독립 검증·질문/변경 초안 기록도 볼 수 있습니다.</Empty>

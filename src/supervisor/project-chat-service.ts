@@ -1,3 +1,5 @@
+import { hashPlan, PLAN_SCHEMA_NAME, plannerPolicyHash, readPlannerContext, validateProjectPlan, validatePlanTree } from './project-planner.js';
+import type { ProjectPlan } from '../api/project-plan.js';
 import type { Failpoints } from '../reliability/failpoints.js';
 import path from 'node:path';
 import type { AppConfig, ProjectConfig } from '../config/schema.js';
@@ -32,7 +34,9 @@ export type ProjectChatDeps = {
   failpoints?: Failpoints;
 };
 
-export type ChatSubmitInput = {
+export type ChatIntent = { intent?: 'CHAT' | 'PLAN'; contextFiles?: string[] };
+
+export type ChatSubmitInput = ChatIntent & {
   confirmExternalTransfer: boolean;
   manifestHash: string;
   idempotencyKey: string;
@@ -101,10 +105,10 @@ export class ProjectChatService {
   // Preview (never calls a model)
   // ---------------------------------------------------------------------------
 
-  async preview(projectId: string, text: string) {
+  async preview(projectId: string, text: string, options: ChatIntent = {}) {
     const project = this.deps.loadProject(projectId);
     const plan = this.plan();
-    const snap = collectProjectChatContext(this.store, { project, text, maxInputTokens: plan.maxInputTokens });
+    const snap = this.snapshot(project, text, plan, options);
     let wouldBlock: { reason: BlockReason; detail: string } | null = null;
     try {
       this.gate(project, undefined);
@@ -122,6 +126,7 @@ export class ProjectChatService {
       inputTokensUpperBound: snap.inputTokens,
       maxReservationUsd: plan.mode === 'fake' ? 0 : reservationUsd(plan.model, snap.inputTokens, plan.maxOutputTokens),
       wouldBlock,
+      ...(snap.payload.planner ? { plannerPayload: snap.request.user } : {}),
       quotaNote:
         plan.mode === 'fake'
           ? 'fake provider: no external call, no cost'
@@ -138,13 +143,13 @@ export class ProjectChatService {
     if (!text.trim() || text.length > 1000) throw new ValidationError('Message must be 1–1000 characters');
     const original = this.store.chat.getByIdempotencyKey(input.idempotencyKey);
     if (original) {
-      this.assertSameChatIntent(original, projectId, text);
+      this.assertSameChatIntent(original, projectId, text, input);
       return { request: original, created: false };
     }
 
     const project = this.deps.loadProject(projectId);
     const plan = this.plan();
-    const snap = collectProjectChatContext(this.store, { project, text, maxInputTokens: plan.maxInputTokens });
+    const snap = this.snapshot(project, text, plan, input);
     if (input.manifestHash !== snap.evidenceHash) {
       throw new ConflictError('The project context changed since the preview; review the new manifest and confirm again', {
         reason: 'MANIFEST_CHANGED',
@@ -154,6 +159,7 @@ export class ProjectChatService {
 
     const { request, created } = this.store.chat.createRequest({
       projectId,
+      intent: input.intent ?? 'CHAT',
       idempotencyKey: input.idempotencyKey,
       manifestHash: snap.evidenceHash,
       provider: this.sup.provider,
@@ -163,7 +169,7 @@ export class ProjectChatService {
       humanInput: text,
     });
     if (!created) {
-      this.assertSameChatIntent(request, projectId, text);
+      this.assertSameChatIntent(request, projectId, text, input);
       return { request, created };
     }
     this.store.chat.addMessage({ projectId, requestId: request.id, role: 'human', content: text });
@@ -202,10 +208,23 @@ export class ProjectChatService {
     return { request: req, created: true };
   }
 
-  private assertSameChatIntent(request: ChatRequest, projectId: string, text: string): void {
-    if (request.projectId !== projectId || request.humanInput !== redactString(text)) {
+  private assertSameChatIntent(request: ChatRequest, projectId: string, text: string, input: ChatSubmitInput): void {
+    if (request.projectId !== projectId || request.humanInput !== redactString(text) || request.intent !== (input.intent ?? 'CHAT') || (input.intent === 'PLAN' && request.manifestHash !== input.manifestHash)) {
       throw new ConflictError('Idempotency key belongs to a different project chat message');
     }
+  }
+
+  private snapshot(project: ProjectConfig, text: string, plan: Plan, options: ChatIntent) {
+    if (options.intent !== 'PLAN' && options.contextFiles?.length) throw new ValidationError('Source selection requires PLAN intent');
+    if ((options.contextFiles?.length ?? 0) > 3) throw new ValidationError('At most 3 source files');
+    const snap = collectProjectChatContext(this.store, { project, text, maxInputTokens: plan.maxInputTokens,
+      ...(options.intent === 'PLAN' ? { planner: readPlannerContext(project, options.contextFiles ?? []) } : {}) });
+    if (snap.payload.planner) {
+      // The consent binds the provider/model and output ceiling too, not only the input bytes.
+      snap.evidenceHash = hashPlan({ evidence: snap.evidenceHash, provider: this.sup.provider, plan });
+      snap.manifest.evidenceHash = snap.evidenceHash;
+    }
+    return snap;
   }
 
   private safeTransition(id: string, to: Parameters<Store['chat']['transition']>[1], patch: Parameters<Store['chat']['transition']>[2] = {}) {
@@ -255,7 +274,7 @@ export class ProjectChatService {
         model: plan.model,
         system: snap.request.system,
         user: snap.request.user,
-        schemaName: OUTPUT_SCHEMAS.ASK.name,
+        schemaName: snap.payload.planner ? PLAN_SCHEMA_NAME : OUTPUT_SCHEMAS.ASK.name,
         schema: snap.request.schema,
         maxOutputTokens: plan.maxOutputTokens,
         reservationId: reservation?.id,
@@ -278,6 +297,28 @@ export class ProjectChatService {
     let settled: Reservation | undefined;
     if (reservation && ledger) {
       settled = raw.usage ? ledger.settle(reservation.id, { ...raw.usage, requestId: raw.providerRequestId }) : ledger.consume(reservation.id, raw.providerRequestId);
+    }
+    if (snap.payload.planner) {
+      if (this.store.chat.requireRequest(id).status !== 'RUNNING') return;
+      try {
+        if (raw.status !== 'completed') throw new ValidationError('Incomplete or refused planner response; not retried');
+        const ctx = snap.payload.planner;
+        const { output, layers } = validateProjectPlan(JSON.parse(raw.outputText ?? ''), project, ctx.inventory);
+        if (output.tasks.length) validatePlanTree(project, ctx.baseCommit, output);
+        this.store.transaction(() => {
+          if (output.tasks.length) {
+            const fields = { id, projectId: project.id, baseCommit: ctx.baseCommit, policyHash: ctx.policyHash,
+              provider: this.sup.provider, output, layers };
+            const record: ProjectPlan = { ...fields, hash: hashPlan(fields), createdAt: new Date(this.deps.now?.() ?? Date.now()).toISOString(), status: 'DRAFT', approvedAt: null, approvedBy: null };
+            this.store.projectPlans.create(record);
+          }
+          this.store.chat.addMessage({ projectId: project.id, requestId: id, role: 'assistant', content: output.summary });
+          this.store.chat.transition(id, 'COMPLETED', { providerRequestId: raw.providerRequestId, reservedUsd: settled?.reservedUsd, estimatedUsedUsd: settled?.estimatedUsedUsd });
+        });
+      } catch (err) {
+        this.safeTransition(id, 'FAILED', { errorCode: 'PLAN_OUTPUT_INVALID', errorMessage: err instanceof ValidationError ? err.message : 'Planner result could not be saved or parsed', providerRequestId: raw.providerRequestId, reservedUsd: settled?.reservedUsd, estimatedUsedUsd: settled?.estimatedUsedUsd });
+      }
+      return;
     }
     const interpreted = interpretResponse(
       'ASK',
@@ -314,7 +355,21 @@ export class ProjectChatService {
       projectId,
       messages: this.store.chat.messages(projectId, limit),
       requests: this.store.chat.list(projectId, 50),
+      plans: this.store.projectPlans.list(projectId),
     };
+  }
+
+  approvePlan(projectId: string, id: string, hash: string, confirm: boolean, actor: string) {
+    if (!confirm) throw new ValidationError('Explicit plan approval required');
+    const project = this.deps.loadProject(projectId);
+    const p = this.store.projectPlans.get(projectId, id);
+    if (p.hash !== hash) throw new ConflictError('Plan hash changed; review again');
+    if (this.store.chat.requireRequest(id).status !== 'COMPLETED') throw new ConflictError('Planning request did not complete');
+    if (p.status === 'APPROVED') return p;
+    const current = readPlannerContext(project, []);
+    if (p.baseCommit !== current.baseCommit || p.policyHash !== plannerPolicyHash(project)) throw new ConflictError('Git base or project policy changed; create a fresh plan');
+    validatePlanTree(project, p.baseCommit, p.output);
+    return this.store.projectPlans.approve(projectId, id, hash, actor);
   }
 
   async waitFor(id: string): Promise<ChatRequest> {

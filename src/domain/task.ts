@@ -35,6 +35,7 @@ export const STARTABLE_TASK_STATUSES: readonly TaskStatus[] = ['READY', 'AWAITIN
 export type TaskLimits = {
   timeoutSeconds?: number;
   maxTurns?: number;
+  maxBudgetUsd?: number;
 };
 
 export type Task = {

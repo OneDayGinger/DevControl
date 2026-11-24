@@ -83,10 +83,10 @@ function tool(name, input, resultText, isError = false) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let turns = 0;
-function result(isError, text) {
+function result(isError, text, subtype = isError ? 'error_during_execution' : 'success') {
   emit({
     type: 'result',
-    subtype: isError ? 'error_during_execution' : 'success',
+    subtype,
     is_error: isError,
     result: text,
     num_turns: turns,
@@ -277,8 +277,10 @@ for (const d of directives) {
     case 'duplicate':
       if (last) process.stdout.write(JSON.stringify(last) + '\n');
       break;
+    case 'result-turn-limit':
+    case 'result-budget-limit':
     case 'result-error':
-      result(true, arg || 'fake failure');
+      result(true, arg || 'fake failure', cmd === 'result-turn-limit' ? 'error_max_turns' : cmd === 'result-budget-limit' ? 'error_max_budget_usd' : 'error_during_execution');
       finished = true;
       await new Promise((r) => process.stdout.write('', r));
       process.exit(1);

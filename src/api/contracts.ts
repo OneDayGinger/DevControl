@@ -83,7 +83,7 @@ export const TaskSchema = z.object({
   acceptanceCriteria: z.array(z.string()),
   verification: z.array(z.string()),
   dependencies: z.array(z.string()),
-  limits: z.object({ timeoutSeconds: z.number().optional(), maxTurns: z.number().optional() }),
+  limits: z.object({ timeoutSeconds: z.number().optional(), maxTurns: z.number().optional(), maxBudgetUsd: z.number().optional() }),
   specPath: z.string(),
   specHash: z.string(),
   specContent: z.string(),

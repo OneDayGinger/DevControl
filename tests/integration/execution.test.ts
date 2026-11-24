@@ -85,6 +85,28 @@ function gatedAdapter() {
 }
 
 describe('ExecutionService lifecycle', () => {
+  it.each([['result-turn-limit', 'CLAUDE_TURN_LIMIT'], ['result-budget-limit', 'CLAUDE_BUDGET_LIMIT']])('preserves partial work and classifies %s', async (directive, code) => {
+    const { service, store } = setup();
+    addTask('T1', { directives: ['write partial.txt useful work', directive] });
+    const done = await service.waitForRun(service.startRun({ task: 'T1', maxTurns: 20, maxBudgetUsd: 2 }).id);
+    expect(done).toMatchObject({ status: 'FAILED', errorCode: code });
+    expect(fs.readFileSync(path.join(done.workspacePath!, 'partial.txt'), 'utf8')).toContain('useful work');
+    expect(store.runs.list({ taskId: 'T1', active: false })).toHaveLength(1);
+  });
+
+  it('blocks an explicit protected scope before starting the adapter', async () => {
+    let called = false;
+    const { service } = setup({ preflight: async () => { called = true; throw new Error('must not call'); }, start: async () => { throw new Error('must not start'); } });
+    const rel = h.writeTask('T1');
+    const file = path.join(h.home, rel);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('id: T1', 'id: T1\nscopePaths: [".env"]'));
+    importTasks(store as Store, h.config, [rel]);
+    const done = await service.waitForRun(service.startRun({ task: 'T1' }).id);
+    expect(done).toMatchObject({ status: 'FAILED', errorCode: 'PREFLIGHT_BLOCKED' });
+    expect(called).toBe(false);
+    expect(done.workspacePath).toBeUndefined();
+  });
+
   it('runs a task repeatedly with increasing attempts and separate run/session ids', async () => {
     const { service, store } = setup();
     addTask('T1');
@@ -243,14 +265,15 @@ describe('ExecutionService lifecycle', () => {
       .map((e) => (e.payload as { text: string }).text);
     expect(texts.filter((t) => t === 'before')).toHaveLength(1); // duplicate dropped
     expect(texts).toContain('분할된 UTF-8 메시지 — 한글과 emoji 🚀 테스트');
-    // ticks aggregated, not stored (CLAUDE_SYSTEM carries only the DC-V2-03 artifact-root
-    // reservation/summary, the DC-V2-01 preflight, the DC-V2-02 guard status and the Phase 5
-    // boundary attestation; no per-tick events)
+    // Ticks are aggregated, not stored. CLAUDE_SYSTEM contains the DC-V2-08 execution
+    // policy, artifact reservation/summary, preflight, guard status and boundary attestation;
+    // no per-tick events.
     expect(
       events
         .filter((e) => e.type === 'CLAUDE_SYSTEM')
         .map((e) => (e.payload as { subtype?: string }).subtype),
     ).toEqual([
+      'execution_policy',
       'run_artifacts',
       'run_preflight',
       'pretool_guard',

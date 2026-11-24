@@ -19,6 +19,9 @@ protectedPaths:
 defaultTimeoutSeconds: 3600
 claude:
   model: sonnet
+  # Emergency limits, not productivity targets. Change deliberately for a larger approved task.
+  maxTurns: 40
+  maxBudgetUsd: 3
   permissionMode: acceptEdits
   allowedTools:
     - 'Bash(npm run:*)'

@@ -218,6 +218,7 @@ export const ProjectFileSchema = z
         allowedTools: z.array(z.string().min(1)).default([]),
         disallowedTools: z.array(z.string().min(1)).default([]),
         maxTurns: z.number().int().positive().optional(),
+        maxBudgetUsd: z.number().positive().finite().optional(),
         /** Extra environment variable NAMES to pass through to Claude (values are never logged). */
         passEnv: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).default([]),
       })

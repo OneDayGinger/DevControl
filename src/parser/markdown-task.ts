@@ -69,11 +69,14 @@ const FrontmatterSchema = z
           .max(7 * 24 * 3600)
           .optional(),
         maxTurns: z.number().int().positive().max(10_000).optional(),
+        maxBudgetUsd: z.number().positive().finite().optional(),
       })
       .strict()
       .default({}),
     /** Optional repo-relative globs the change is expected to stay within (deterministic scope check). */
     scopePaths: z.array(z.string().min(1).max(200)).max(50).optional(),
+    // Navigation hints only; do not constrain Read/Grep or grant any permission.
+    contextFiles: z.array(z.string().min(1).max(200)).max(50).optional(),
   })
   .strict();
 
@@ -110,6 +113,7 @@ export type ParsedTaskSpec = {
   unknownSections: string[];
   /** Optional expected change scope (globs); not stored separately — re-derived from specContent. */
   scopePaths?: string[];
+  contextFiles?: string[];
 };
 
 export class TaskSpecError extends ValidationError {
@@ -206,6 +210,7 @@ export function parseTaskMarkdown(rawContent: string, options: ParseOptions): Pa
     dependencies: [...new Set(meta.dependencies)],
     limits: meta.limits,
     ...(meta.scopePaths ? { scopePaths: meta.scopePaths } : {}),
+    ...(meta.contextFiles ? { contextFiles: meta.contextFiles } : {}),
     specPath,
     specHash: hashSpec(content),
     specContent: content,

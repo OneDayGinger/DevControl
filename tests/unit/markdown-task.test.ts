@@ -71,6 +71,13 @@ describe('parseTaskMarkdown', () => {
     expect(t.specHash).toBe(hashSpec(t.specContent));
   });
 
+  it('accepts optional spend cap and navigation hints', () => {
+    const md = VALID.replace('  maxTurns: 30', '  maxTurns: 30\n  maxBudgetUsd: 2.5\ncontextFiles: [src/main.ts]');
+    const t = parseTaskMarkdown(md, { specPath: 'a.md' });
+    expect(t.limits.maxBudgetUsd).toBe(2.5);
+    expect(t.contextFiles).toEqual(['src/main.ts']);
+  });
+
   it('accepts Korean and bilingual headings', () => {
     const md = `---\nid: K-1\n---\n# 한글 작업\n## 목표\n빌드를 만든다\n## 범위 / Scope\n- 파일 추가\n## 제외 범위\n- 배포\n## 완료 조건\n- 빌드 성공\n`;
     const t = parseTaskMarkdown(md, { specPath: 'x.md', defaultProjectId: 'p' });

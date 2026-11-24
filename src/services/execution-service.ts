@@ -39,7 +39,8 @@ import {
 } from '../git/git.js';
 import { SnapshotError } from '../automation/candidates.js';
 import { createResumeCheckpoint } from '../git/checkpoint.js';
-import { hashSpec, normalizeSpec } from '../parser/markdown-task.js';
+import { hashSpec, normalizeSpec, parseTaskMarkdown } from '../parser/markdown-task.js';
+import { protectedScopeConflicts, RepeatedFailureMonitor, resolveExecutionLimits, type ExecutionLimits } from '../runner/execution-policy.js';
 import type { ClaudeAdapter, ClaudeExit, ClaudeProcess } from '../runner/claude-adapter.js';
 import { protectedPathRules } from '../runner/claude-adapter.js';
 import { type ProcessTreeKiller, stopProcessTree } from '../runner/process-manager.js';
@@ -95,6 +96,8 @@ export type StartRunRequest = {
   baseCommit?: string;
   /** Phase 4: lower (never higher) max turns for this run. */
   maxTurns?: number;
+  /** Optional lower per-run native CLI spend ceiling. */
+  maxBudgetUsd?: number;
   /** Phase 4: rework context appended to the prompt below the spec. */
   rework?: { candidateCommit: string; fixInstruction: string; instructionHash: string };
   /**
@@ -200,6 +203,7 @@ export class ExecutionService {
         ? Math.min(req.timeoutSeconds, configured)
         : (req.timeoutSeconds ?? configured);
 
+    const executionLimits = resolveExecutionLimits(project.claude, task.limits, req);
     const runId = this.newId();
     // Run creation and the task status change are one atomic unit.
     const run = this.store.transaction(() => {
@@ -240,7 +244,7 @@ export class ExecutionService {
     this.active.set(runId, handle);
     this.log.info('run created', { runId, taskId: task.id, projectId: task.projectId, timeoutSeconds });
 
-    void this.execute(handle, task, project, req)
+    void this.execute(handle, task, project, req, executionLimits)
       .catch((err: unknown) => this.log.error('run execution crashed', { runId, error: String(err) }))
       .finally(async () => {
         if (handle.timeoutTimer) clearTimeout(handle.timeoutTimer);
@@ -539,6 +543,7 @@ export class ExecutionService {
     task: Task,
     project: ProjectConfig,
     req: StartRunRequest,
+    executionLimits: ExecutionLimits,
   ): Promise<void> {
     const { runId } = handle;
     const run = this.store.runs.require(runId);
@@ -574,6 +579,13 @@ export class ExecutionService {
         }
       }
 
+      const spec = parseTaskMarkdown(run.taskSpecContent, { specPath: task.specPath, defaultProjectId: task.projectId });
+      const conflicts = protectedScopeConflicts(spec.scopePaths ?? [], project.protectedPaths);
+      this.appendEvent(handle, {
+        type: 'CLAUDE_SYSTEM',
+        payload: { subtype: 'execution_policy', ...executionLimits, scopeConflicts: conflicts, contextHintCount: spec.contextFiles?.length ?? 0 },
+      });
+      if (conflicts.length) throw new DevControlError('PREFLIGHT_BLOCKED', `Declared write scope conflicts with protected paths: ${conflicts.join(', ')}`);
       const preflight = await this.deps.adapter.preflight();
       if (handle.stopReason) return await this.finishWithoutProcess(handle);
 
@@ -754,6 +766,7 @@ export class ExecutionService {
       // ---- Launch Claude ----
       const translator = new ClaudeStreamTranslator();
       const decoder = new JsonLineDecoder();
+      const failureMonitor = new RepeatedFailureMonitor();
       const child = await this.deps.adapter.start({
         boundary: { transformEnv: prepared.transformEnv, launch: prepared.launch },
         cwd: canonicalPath(prepared.cwd),
@@ -763,6 +776,10 @@ export class ExecutionService {
           specHash: run.taskSpecHash,
           branchName,
           protectedPaths: project.protectedPaths,
+          executionLimits,
+          contextFiles: spec.contextFiles,
+          scopePaths: spec.scopePaths,
+          independentVerification: project.verification.commands.length > 0,
           permissionGuidance: [buildPermissionGuidance(runPreflight), buildArtifactGuidance(artifactRoot)].join('\n\n'),
           rework: req.rework,
           resume: req.resumeOf
@@ -778,7 +795,7 @@ export class ExecutionService {
         permissionMode: project.claude.permissionMode,
         allowedTools: project.claude.allowedTools,
         disallowedTools: [...project.claude.disallowedTools, ...protectedPathRules(project.protectedPaths)],
-        maxTurns: lowerOf(req.maxTurns, task.limits.maxTurns ?? project.claude.maxTurns),
+        ...executionLimits,
         passEnv: project.claude.passEnv,
         settingsFile: guard?.settingsFile,
         extraEnv: {
@@ -834,6 +851,10 @@ export class ExecutionService {
         const events = decoder.push(chunk).flatMap((r) => translator.translate(r));
         this.recordSession(handle, translator);
         this.appendEvents(handle, events);
+        for (const event of events) {
+          const warning = failureMonitor.observe(event);
+          if (warning) this.appendEvent(handle, warning);
+        }
       });
       child.stderr.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf8');
@@ -864,6 +885,10 @@ export class ExecutionService {
       const tailEvents = decoder.end().flatMap((r) => translator.translate(r));
       this.recordSession(handle, translator);
       this.appendEvents(handle, tailEvents);
+      for (const event of tailEvents) {
+        const warning = failureMonitor.observe(event);
+        if (warning) this.appendEvent(handle, warning);
+      }
       const lastStderr = stderrDecoder.end();
       if (lastStderr) this.appendEvent(handle, { type: 'STDERR', payload: { line: lastStderr } });
       if (stderrEvents > MAX_STDERR_EVENTS) {
@@ -1087,7 +1112,11 @@ export class ExecutionService {
     if (violations.length) failure = { code: 'PROTECTION_VIOLATION', message: violations.join('; ') };
     else if (!result && exit.code === 0)
       failure = { code: 'NO_RESULT', message: 'Claude exited without a result message' };
-    else if (result?.isError) {
+    else if (result?.subtype === 'error_max_turns') {
+      failure = { code: 'CLAUDE_TURN_LIMIT', message: 'Claude reached its turn ceiling. Existing changes are preserved; inspect or independently verify them before an explicitly approved resume.' };
+    } else if (result?.subtype === 'error_max_budget_usd') {
+      failure = { code: 'CLAUDE_BUDGET_LIMIT', message: 'Claude reached its native spend ceiling. Existing changes are preserved; inspect or independently verify them before an explicitly approved resume.' };
+    } else if (result?.isError) {
       const text = `${result.subtype ?? ''} ${result.result ?? ''}`;
       failure = /auth|login|api key|unauthori[sz]ed|401/i.test(text)
         ? {
@@ -1379,11 +1408,4 @@ class LineSplitter {
     this.buf = '';
     return rest;
   }
-}
-
-/** The smaller of two optional limits (an override may only lower a configured limit). */
-function lowerOf(a: number | undefined, b: number | undefined): number | undefined {
-  if (a === undefined) return b;
-  if (b === undefined) return a;
-  return Math.min(a, b);
 }

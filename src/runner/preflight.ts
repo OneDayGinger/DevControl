@@ -366,7 +366,7 @@ export function buildPermissionGuidance(result: RunPreflightResult): string {
       : '- This project has no approved verification.commands; DevControl cannot turn a self-reported test result into a verified PASS.',
     '- Execute verification yourself only if allowedTools permits the exact Bash command and disallowedTools does not deny it. In particular, Bash(npm run:*) may permit `npm run test` but not `npm test` or `npx vitest`.',
     '- Do not use Bash to reach a denied goal another way: no shell chaining/piping/redirection, no network access, no reading or writing paths outside this worktree, no `git commit`/`git push`/branch changes, unless a rule above explicitly allows it. Use the Edit/Write/MultiEdit tools for file changes.',
-    '- If a command or tool is denied or missing, do not retry it with different syntax or a workaround. Stop and report the permission or environment gap in your final summary instead.',
+    '- If a command or tool is denied or missing, do not retry it with different syntax or a workaround. Stop attempting that denied action and report the gap in your final summary. Continue other permitted work if it can still satisfy the task; do not work around the denial.',
   ];
   const notable = result.checks.filter((c) => c.status === 'WARN' || c.status === 'BLOCK');
   if (notable.length) {

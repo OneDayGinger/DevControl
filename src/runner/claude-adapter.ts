@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DevControlError } from '../util/errors.js';
 import { redactString } from '../util/redact.js';
+import { resolveExecutionLimits } from './execution-policy.js';
 
 /** How to launch the Claude CLI without a shell. */
 export type ClaudeExecutable = {
@@ -23,6 +24,8 @@ export type ClaudeRunOptions = {
   allowedTools: string[];
   disallowedTools: string[];
   maxTurns?: number;
+  /** Native CLI spend ceiling; measured after model responses, not exact invoice protection. */
+  maxBudgetUsd?: number;
   /** DC-V2-02: absolute path to a Claude Code `--settings` file (additive; never replaces user/project settings). */
   settingsFile?: string;
   /** Extra variables (names AND values) for the child. Only names are ever logged. */
@@ -97,12 +100,14 @@ export function buildChildEnv(
 export function buildClaudeArgs(
   o: Pick<
     ClaudeRunOptions,
-    'model' | 'permissionMode' | 'allowedTools' | 'disallowedTools' | 'maxTurns' | 'settingsFile'
+    'model' | 'permissionMode' | 'allowedTools' | 'disallowedTools' | 'maxTurns' | 'maxBudgetUsd' | 'settingsFile'
   >,
 ): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', o.permissionMode];
   if (o.model) args.push('--model', o.model);
-  if (o.maxTurns) args.push('--max-turns', String(o.maxTurns));
+  const limits = resolveExecutionLimits(o);
+  if (limits.maxTurns !== undefined) args.push('--max-turns', String(limits.maxTurns));
+  if (limits.maxBudgetUsd !== undefined) args.push('--max-budget-usd', String(limits.maxBudgetUsd));
   if (o.allowedTools.length) args.push('--allowedTools', ...o.allowedTools);
   if (o.disallowedTools.length) args.push('--disallowedTools', ...o.disallowedTools);
   // DC-V2-02: additional settings (the PreToolUse guard hook), loaded on top of user/project

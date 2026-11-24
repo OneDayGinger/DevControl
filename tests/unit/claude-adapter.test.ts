@@ -61,6 +61,14 @@ describe('argument and environment construction', () => {
     ]);
   });
 
+  it('passes native budget and turn ceilings without restricting reading', () => {
+    const args = buildClaudeArgs({ permissionMode: 'acceptEdits', allowedTools: [], disallowedTools: [], maxTurns: 20, maxBudgetUsd: 1.5 });
+    expect(args).toContain('--max-budget-usd');
+    expect(args[args.indexOf('--max-budget-usd') + 1]).toBe('1.5');
+    expect(args[args.indexOf('--max-turns') + 1]).toBe('20');
+    expect(() => buildClaudeArgs({ permissionMode: 'acceptEdits', allowedTools: [], disallowedTools: [], maxBudgetUsd: 0 })).toThrow(/Invalid execution limit/);
+  });
+
   it('turns protected paths into deny rules', () => {
     expect(protectedPathRules(['.env'])).toEqual([
       'Edit(.env)',

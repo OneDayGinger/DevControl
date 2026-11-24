@@ -1,4 +1,5 @@
 import type { Task } from '../domain/task.js';
+import type { ExecutionLimits } from './execution-policy.js';
 
 export type PromptContext = {
   task: Pick<Task, 'id' | 'projectId' | 'title'>;
@@ -6,6 +7,10 @@ export type PromptContext = {
   specHash: string;
   branchName: string;
   protectedPaths: string[];
+  executionLimits?: ExecutionLimits;
+  contextFiles?: string[];
+  scopePaths?: string[];
+  independentVerification?: boolean;
   /** DC-V2-01: project-specific permission/verification guidance, computed before Claude starts. */
   permissionGuidance?: string;
   /** Phase 4 rework: candidate this worktree starts from and validated fix requests. */
@@ -32,7 +37,16 @@ export function buildPrompt(ctx: PromptContext): string {
     ...(ctx.protectedPaths.length
       ? [`- Never create, edit or delete these protected paths: ${ctx.protectedPaths.join(', ')}`]
       : []),
-    '- Run the checks listed under Verification when possible and report their results honestly.',
+    ...(ctx.independentVerification
+      ? ['- Prefer focused permitted checks needed to diagnose or validate your changes. DevControl runs the independent configured suite separately when requested; do not repeatedly run the whole suite.',
+        '- If full checks are unavailable, report exactly what was not run. Do not claim independent verification passed.']
+      : ['- Run the checks listed under Verification when possible and report their results honestly.']),
+    '- Use the smallest implementation that satisfies the acceptance criteria. Explore adjacent files as needed; do not treat navigation hints as read restrictions.',
+    '- If blocked or running low on the approved budget, leave useful changes in the worktree and report the remaining issue. Do not restart the task or widen scope.',
+    ...(ctx.executionLimits?.maxTurns !== undefined ? [`- Run turn ceiling: ${ctx.executionLimits.maxTurns}; this is an emergency ceiling, not a target.`] : []),
+    ...(ctx.executionLimits?.maxBudgetUsd !== undefined ? [`- Run spend ceiling: USD ${ctx.executionLimits.maxBudgetUsd} (CLI-metered).`] : []),
+    ...(ctx.contextFiles?.length ? [`- Start with these navigation hints from the approved spec: ${ctx.contextFiles.map(sanitizeForPrompt).join(', ')}.`] : []),
+    ...(ctx.scopePaths?.length ? [`- Declared write scope from the approved spec: ${ctx.scopePaths.map(sanitizeForPrompt).join(', ')}. Reading related files does not enlarge write scope.`] : []),
     '- Finish with a short summary of what you changed and how you verified it. A human reviews your work;',
     '  do not claim the task is approved or complete.',
     '',

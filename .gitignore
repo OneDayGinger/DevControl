@@ -1,23 +1,47 @@
+# ── Dependencies ──────────────────────────────────────────────
 node_modules/
+
+# ── Build output ──────────────────────────────────────────────
 dist/
 dist-check/
+.next/
+*.tsbuildinfo
+
+# ── Tests / coverage ──────────────────────────────────────────
 coverage/
-data/*
-!data/.gitkeep
-.env
-*.log
-apps/dashboard/.next/
-apps/dashboard/*.tsbuildinfo
 test-results/
 playwright-report/
 e2e/.state.json
+
+# ── Runtime data (SQLite DB, worktrees, run logs) ─────────────
+data/*
+!data/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Local backups — may contain task/log text; never commit
+backups/
+
+# ── Secrets ───────────────────────────────────────────────────
+.env
 .env.*
 !.env.example
+*.pem
+*.key
 *.key.bak
 *openai*key*
-.next/
 
-backups/
+# ── Logs / temp / backup copies ───────────────────────────────
+*.log
+npm-debug.log*
+*.bak
+*.tmp
 
-# Phase 5 local backups (may contain task/log text; never commit)
-backups/
+# ── Editor / OS ───────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

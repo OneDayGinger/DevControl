@@ -1,0 +1,21 @@
+id: dc-smoke
+name: DevControl Smoke Test
+repoPath: C:/dev/DevControl-smoke
+baseRef: main
+protectedBranches: [main, master]
+protectedPaths:
+  - verify.cjs
+  - .env
+  - '.env.*'
+claude:
+  model: sonnet
+  maxTurns: 15
+  maxBudgetUsd: 0.5
+  permissionMode: acceptEdits
+externalReview:
+  enabled: true
+verification:
+  commands:
+    - name: smoke-test
+      run: ["node", "verify.cjs"]
+      timeoutSeconds: 30

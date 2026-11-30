@@ -1,74 +1,115 @@
 # DevControl
 
-> Markdown으로 작성한 개발 작업을 Claude Code에 맡겨 실행하고, 모든 과정을 기록하며, 사람이 언제든 멈추고 검토·승인하는 **로컬 전용** 오케스트레이션 도구
+**AI를 활용한 소프트웨어 개발 과정을 관리하고 검증하는 로컬 개발 오케스트레이션 도구입니다.**
 
 ![Node.js](https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
 ![Next.js](https://img.shields.io/badge/dashboard-Next.js-000000?logo=next.js)
 ![SQLite](https://img.shields.io/badge/storage-SQLite-003B57?logo=sqlite)
 
-## 개요
+## 프로젝트 소개
 
-DevControl은 "AI가 코드를 쓰되, 결정은 사람이 한다"는 원칙으로 만든 도구입니다.
+DevControl은 바이브 코딩을 통해 어느 정도까지 소프트웨어 개발을 자동화할 수 있는지 확인하고자 시작한 개인 프로젝트입니다.
 
-- **작업 = Markdown 파일.** 목표·범위·제외 범위·완료 조건을 적은 명세를 그대로 Claude Code에 전달합니다.
-- **격리된 실행.** 각 Run은 전용 Git worktree에서 돌기 때문에 원본 checkout과 `main` 브랜치는 바뀌지 않습니다.
-- **모든 것을 기록.** Claude의 stream-json 출력을 구조화된 이벤트로 변환해 SQLite(WAL)에 저장합니다.
-- **사람이 최종 결정.** Run 성공은 "검토 대기"일 뿐이며, 승인·병합은 항상 사람이 합니다. 중지는 승인 없이 즉시 가능합니다.
-- **안전 장치 우선.** 보호 경로·브랜치, 도구 허용/차단 목록, 시간·턴·비용 한도, 비밀값 마스킹이 기본 적용됩니다.
+장기적인 목표는 사용자가 간단한 목표와 아키텍처를 제시하면 AI가 이를 바탕으로 개발 계획을 수립하고, 코드를 작성하고, 테스트와 디버깅까지 수행하는 플랫폼을 만드는 것입니다.
 
+하지만 AI에게 개발 작업 전체를 맡기면 변경 범위가 예상과 달라지거나, 검증되지 않은 코드가 반영되거나, 실행 비용이 통제되지 않는 문제가 발생할 수 있습니다. DevControl은 이러한 문제를 줄이기 위해 AI의 작업 범위를 명세로 정의하고, 실행 과정과 결과를 기록하며, 사람이 최종 결과를 검토하고 승인하도록 설계했습니다.
+
+현재는 Markdown 기반 작업 실행, Claude Code 연동, GPT 기반 리뷰, 독립적인 검증 명령 실행, 프로젝트 계획 단위의 자동화 및 웹 대시보드를 중심으로 구현되어 있습니다.
+
+## 어떻게 동작하나요?
+
+```text
+사용자 / 개발 작업 명세 (Markdown)
+                  │
+                  ▼
+        DevControl Daemon
+                  │
+                  ▼
+        Claude Code 실행
+        (Run별 Git worktree)
+                  │
+                  ▼
+        변경 사항 및 로그 수집
+                  │
+                  ▼
+        검증 명령 실행 / GPT 리뷰 (선택)
+                  │
+                  ▼
+         사용자 검토 및 승인
 ```
-Terminal CLI (devcontrol) ──┐                 ┌── Web Dashboard (Next.js, 127.0.0.1)
-                            ▼                 ▼
-              DevControl Daemon  (127.0.0.1 HTTP + Bearer token)
-               ├─ ExecutionService   실행 생명주기 · 중지 · 타임아웃 · 복구
-               ├─ ClaudeCliAdapter   claude -p --output-format stream-json
-               ├─ Git                Run별 worktree, 변경 수집
-               ├─ Supervisor (opt)   GPT 권고 전용 리뷰
-               └─ SQLite (WAL)       Project / Task / Run / Event
-```
 
-자세한 설계는 [docs/architecture.md](docs/architecture.md)를 보세요.
+각 작업에는 목표, 수정 범위, 제외 범위, 완료 조건을 명시합니다. Claude Code는 작업별 Git worktree에서 실행되므로 일반적인 실행 과정에서 원본 checkout을 직접 수정하지 않습니다.
+
+실행에 성공하더라도 작업은 검토 대기 상태로 전환될 뿐입니다. 작업 승인과 실제 Git 병합은 별개의 절차이며, 최종 결정은 사람이 내립니다.
 
 ## 주요 기능
 
-| 영역                      | 내용                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------- |
-| **CLI + 데몬**            | 작업 import, Run 시작/중지/로그 추적, diff 확인, 승인·반려·메모 감사 기록     |
-| **웹 대시보드**           | 실시간 이벤트 스트림, 완료 조건 ↔ 변경 파일·diff·명령 증거 대조 검토 화면     |
-| **GPT Supervisor**        | 리뷰·질문·명세 수정 초안만 만드는 권고 전용 계층 (기본: Fake + 비활성)        |
-| **Supervised Automation** | 작업 계획 단위로 Run → 검사 → 리뷰 → 재작업(최대 1회) → 사람 승인을 반복      |
-| **운영 · 신뢰성**         | `doctor` 진단, 복구 리포트, 암호화 백업/복원, worktree 정리, Docker 격리 실행 |
-| **다중 실행**             | 한도가 걸린 Claude 동시 실행 및 승인된 프로젝트 계획 오케스트레이션           |
+| 기능 | 설명 |
+| --- | --- |
+| 작업 관리 | Markdown 명세를 가져와 개발 작업의 범위와 완료 조건을 관리 |
+| Claude Code 연동 | 작업 실행, 중지, 타임아웃, 변경 파일 및 실행 결과 수집 |
+| 작업 환경 분리 | Run별 Git worktree 및 선택적 Docker 격리 실행 |
+| 실행 기록 | Claude Code의 스트림 출력을 구조화된 이벤트로 변환하여 SQLite에 저장 |
+| 검증 및 리뷰 | 프로젝트별 테스트·빌드 등 검증 명령 실행, 선택적 GPT 리뷰 |
+| 프로젝트 자동화 | 승인된 계획에 따라 작업 실행, 검증, 리뷰 및 제한된 재작업 수행 |
+| 웹 대시보드 | 실시간 로그, 변경 사항, 검증 결과 확인 및 작업 승인·반려 |
+| 운영 및 복구 | 환경 진단, 실행 복구, 암호화 백업·복원, worktree 정리 |
 
-## 요구 사항
+## 시스템 구조
 
-- **Node.js 22+**, **Git**
-- **Claude Code CLI** — 실제 실행 시에만 필요합니다. 빌드와 `npm test`에는 필요 없습니다.
-  ```sh
-  npm i -g @anthropic-ai/claude-code
-  claude auth login
-  ```
+```text
+ Terminal CLI                   Web Dashboard (Next.js)
+      │                                  │
+      └──────────────┬───────────────────┘
+                     ▼
+             DevControl Daemon
+          (Local HTTP + Bearer token)
+                     │
+      ├─ ExecutionService   작업 실행 및 상태 관리
+      ├─ ClaudeCliAdapter   Claude Code 연동
+      ├─ Git                worktree 및 변경 사항 관리
+      ├─ Supervisor         GPT 기반 리뷰 (선택)
+      └─ SQLite (WAL)       작업·실행·이벤트 저장
+```
 
-## 빠른 시작
+CLI와 웹 대시보드는 동일한 데몬을 통해 작업을 제어합니다. 실제 실행 및 상태 변경은 데몬이 담당하며, 데몬의 인증 토큰은 브라우저로 전달되지 않습니다.
+
+상세 설계: [아키텍처 문서](docs/architecture.md)
+
+## 시작하기
+
+### 1. 설치
+
+Node.js 22 이상과 Git이 필요합니다. Claude Code CLI는 실제 AI 작업을 실행할 때만 필요하며, DevControl 자체의 빌드와 기본 테스트에는 필요하지 않습니다.
 
 ```sh
 git clone https://github.com/OneDayGinger/DevControl.git
 cd DevControl
 npm install
 npm run build
-npm link            # 선택: `devcontrol` 명령 등록 (또는 `node dist/cli/index.js`)
-cp .env.example .env  # 선택: 기본값으로도 동작합니다
+npm link
 ```
 
-### 1. 프로젝트 정의 — `projects/<id>/project.yaml`
+`npm link`는 `devcontrol` 명령을 등록하는 선택 단계입니다. 등록하지 않은 경우 `node dist/cli/index.js`로 실행할 수 있습니다.
 
-Claude가 작업할 저장소, 보호 경로, 허용 도구, 검증 명령을 정의합니다.
+Claude Code가 설치되어 있지 않다면 다음과 같이 설치하고 로그인합니다.
+
+```sh
+npm i -g @anthropic-ai/claude-code
+claude auth login
+```
+
+환경 설정을 변경하려면 [.env.example](.env.example)을 참고하세요. 별도의 설정 없이도 기본값으로 동작합니다.
+
+### 2. 프로젝트 등록
+
+`projects/myapp/project.yaml`에 작업 대상 저장소와 보호 경로, 허용 도구, 검증 명령을 정의합니다.
 
 ```yaml
-id: myapp # 디렉터리 이름과 같아야 함
+id: myapp
 name: My App
-repoPath: ../../../myapp # 이 파일 기준 상대 경로
+repoPath: ../../../myapp
 baseRef: main
 protectedBranches: [main, master]
 protectedPaths: [.env, '*.pem', .github/workflows/**]
@@ -84,159 +125,144 @@ verification:
       timeoutSeconds: 900
 ```
 
-예시: [projects/inkgraph/project.yaml](projects/inkgraph/project.yaml)
+`repoPath`는 설정 파일 기준 상대 경로입니다. `id`는 프로젝트 디렉터리 이름과 일치해야 합니다.
 
-### 2. 작업 명세 — `tasks/<id>/<TASK>.md`
+실제 예시: [InkGraph 프로젝트 설정](projects/inkgraph/project.yaml)
 
-- frontmatter: `id`(필수), `title`, `dependencies`, `limits.timeoutSeconds`, `limits.maxTurns`
-- 필수 섹션: `## Objective`, `## Scope`, `## Out of Scope`, `## Acceptance Criteria`
-- 선택 섹션: `## Verification`
+### 3. 작업 작성
 
-예시: [tasks/inkgraph/M0-01.md](tasks/inkgraph/M0-01.md)
+`tasks/myapp/T-01.md`처럼 Markdown 파일로 작업을 정의합니다.
 
-### 3. 실행 · 검토 · 승인
+```markdown
+---
+id: T-01
+title: 로그인 입력 검증 개선
+---
 
-```sh
-devcontrol project list
-devcontrol task import tasks/myapp/T-01.md
-devcontrol task show T-01
+## Objective
+잘못된 로그인 입력을 검증한다.
 
-devcontrol run start T-01             # 데몬이 없으면 백그라운드로 자동 시작
-devcontrol run logs <run-id> --follow # 다른 터미널에서도 가능
-devcontrol run stop <run-id>          # 즉시 중지 (승인 불필요)
-devcontrol run status <run-id>
-devcontrol run diff <run-id> [--stat]
+## Scope
+로그인 폼 및 입력 검증 코드
 
-devcontrol task approve T-01          # 사람이 검토 후 COMPLETED 처리 (Git 병합 아님)
-devcontrol task reopen T-01 --reason "..."
-devcontrol task note T-01 "메모" [--run <id>]
-devcontrol task history T-01
-devcontrol daemon status | stop
+## Out of Scope
+인증 API 및 데이터베이스 구조 변경
+
+## Acceptance Criteria
+- 빈 입력을 제출할 수 없다.
+- 기존 단위 테스트가 통과한다.
 ```
 
-- 모든 조회 명령은 `--json`을 지원하고, Run ID는 앞 8자 이상으로 줄여 쓸 수 있습니다.
-- 조회 명령은 SQLite를 직접 읽으므로 데몬 없이도 동작합니다.
+위 내용은 작업 명세 작성 예시입니다. 의존성, 실행 시간 및 최대 턴 수도 frontmatter에 지정할 수 있고, `## Verification` 섹션도 추가할 수 있습니다.
 
-> **상태 구분:** `Run SUCCEEDED`(Claude 실행 성공) ≠ `Task AWAITING_REVIEW`(검토 대기) ≠ `COMPLETED`(사람 승인) ≠ `main` 병합
+실제 예시: [InkGraph 작업 명세](tasks/inkgraph/M0-01.md)
+
+### 4. 실행 및 검토
+
+```sh
+devcontrol task import tasks/myapp/T-01.md
+devcontrol run start T-01
+
+devcontrol run logs <run-id> --follow
+devcontrol run status <run-id>
+devcontrol run diff <run-id>
+```
+
+작업을 검토한 뒤 승인하거나 다시 열 수 있습니다. 실행 중인 작업은 별도의 승인 없이 중지할 수 있습니다.
+
+```sh
+devcontrol run stop <run-id>
+devcontrol task approve T-01
+devcontrol task reopen T-01 --reason "수정 필요"
+```
+
+`Run SUCCEEDED`는 Claude 실행 성공, `Task AWAITING_REVIEW`는 검토 대기, `COMPLETED`는 사람의 작업 승인을 의미합니다. 어느 것도 자동으로 `main`에 병합되었다는 의미는 아닙니다.
 
 ## 웹 대시보드
 
-실행 중인 작업을 실시간으로 보고 시작·중지·검토·승인하는 로컬 전용 UI입니다 ([apps/dashboard](apps/dashboard)).
-실제 실행과 상태 변경은 모두 데몬이 수행하며, 데몬 토큰은 브라우저로 전달되지 않습니다.
+웹 대시보드에서는 작업 상태, 실시간 실행 로그, 변경 파일, diff 및 검증 결과를 확인할 수 있습니다. 완료 조건과 실제 실행 증거를 대조해 작업을 검토하고 승인하거나 반려할 수 있습니다.
 
 ```sh
 npm run dashboard:build
 devcontrol daemon start
-npm run dashboard:start      # http://127.0.0.1:3000
-devcontrol ui open           # 로그인 페이지를 열고 로그인 키를 터미널에 출력
-devcontrol ui key --rotate   # 키 재발급 (기존 세션 모두 만료)
+npm run dashboard:start
+devcontrol ui open
 ```
 
-개발 모드는 `npm run dashboard:dev`. 다른 위치의 DevControl 홈을 쓰려면 `DEVCONTROL_HOME`을 지정하세요.
+기본 접속 주소는 `http://127.0.0.1:3000`입니다. `devcontrol ui open`은 로그인 페이지를 열고 터미널에 로그인 키를 출력합니다.
 
-## 선택 기능
+키 재발급은 `devcontrol ui key --rotate`, 대시보드 개발 모드는 `npm run dashboard:dev`를 사용합니다.
 
-<details>
-<summary><b>GPT Supervisor</b> — 권고 전용 리뷰 계층</summary>
+## 선택적 AI 리뷰 및 자동화
 
-기본값은 Fake + 비활성화이며 실제 API 호출은 0회입니다. 비용 한도는 코드에 고정되어 설정으로 올릴 수 없습니다.
+### GPT Supervisor
 
-```sh
-devcontrol supervisor status [-p <project>]   # 모드·한도·차단 사유 (호출 없음)
-devcontrol run verify <run-id>                # 결정론적 검증 (실제 종료 코드)
-devcontrol supervisor disable | enable --confirm
-npm run test:gpt:live -- --dry-run            # 실제 호출 없는 미리보기
-```
+GPT는 작업 결과를 검토하고, 질문이나 명세 수정 초안을 제안하는 역할을 담당합니다. 기본적으로 비활성화되어 있으며, 기본 설정에서 실제 GPT API 호출은 발생하지 않습니다. API 호출에는 비용 한도가 적용됩니다.
 
-자세히: [docs/phase3-supervisor.md](docs/phase3-supervisor.md)
+[Supervisor 상세 문서](docs/phase3-supervisor.md)
 
-</details>
+### Supervised Automation
 
-<details>
-<summary><b>Supervised Automation</b> — 계획 단위 반복 실행</summary>
+승인된 프로젝트 계획을 바탕으로 작업 실행 → 검증 → GPT 리뷰 → 최대 1회 재작업 → 사람 승인 및 승격 절차를 반복합니다.
 
-**Run → 검사 → 후보 snapshot → GPT 리뷰 → 최대 1회 재작업 → 사람 승인 → 사람 승격**을 반복합니다.
-기본값은 꺼짐(`DEVCONTROL_AUTOMATION=off`)이며, 자동화는 Task 승인·merge·`main` 변경을 하지 않습니다.
-승격은 내부 ref `refs/devcontrol/projects/<id>/approved-tip`만 움직입니다.
+기본적으로 비활성화되어 있으며, 작업 승인이나 Git 병합을 자동으로 수행하지 않습니다. 내부 승인 ref의 승격도 사람의 명시적인 결정을 필요로 합니다.
 
-```sh
-devcontrol automation create -p demo -t T1 T2 -m GUIDED
-devcontrol automation preview <plan>
-devcontrol automation activate <plan> --confirm
-devcontrol automation show <plan>
-devcontrol automation promote <plan> -t T1 -c <commit> --confirm
-devcontrol automation pause|stop-now <plan>   /   resume|cancel <plan> --confirm
-```
+[자동화 상세 문서](docs/phase4-automation.md)
 
-자세히: [docs/phase4-automation.md](docs/phase4-automation.md)
+## 보안 및 운영 원칙
 
-</details>
+- 데몬과 대시보드는 로컬 주소(`127.0.0.1`)에만 바인딩됩니다. 로컬 서비스라는 뜻이며, 외부 AI 모델을 활성화하면 해당 서비스와 통신할 수 있습니다.
+- 기본 실행 모드인 `HOST_RESTRICTED`는 보안 샌드박스가 아닙니다. Git worktree 역시 파일 시스템 전체를 격리하는 보안 경계가 아닙니다.
+- 보호 경로·브랜치, 도구 허용/차단 목록, 실행 시간·턴·비용 한도 및 비밀값 마스킹을 적용합니다.
+- `DELEGATED` 자동화는 자체 테스트를 통과한 `ISOLATED`(Docker) 환경에서만 실행됩니다.
+- AI의 실행 성공과 작업 승인, Git 병합을 구분합니다. 실행 결과를 반드시 검토해야 합니다.
+- `.env`, `data/`, `backups/`는 저장소에 커밋하지 않습니다.
 
-<details>
-<summary><b>운영 · 신뢰성</b> — 진단, 복구, 백업</summary>
+상태 진단에는 `devcontrol doctor`, 복구 상태 확인에는 `devcontrol recovery report`를 사용할 수 있습니다. 백업·복원 및 작업 환경 정리 절차는 아래 운영 문서를 참고하세요.
+
+[보안 모델](docs/security-model.md) · [운영 가이드](docs/operations.md) · [백업 및 복원](docs/backup-restore.md)
+
+## 개발 및 테스트
 
 ```sh
-devcontrol version                         # DevControl / API / 스키마 버전
-devcontrol doctor [--json] [-p <id>]       # 상태 점검만, BLOCK이면 종료 코드 4
-devcontrol recovery report | resolve <id> --confirm
-devcontrol backup preview | create --confirm | list | verify <id>
-devcontrol daemon stop && devcontrol backup restore <id> --target <새 폴더> --confirm
-devcontrol backup export <id> --out <file> --passphrase-env <VAR>   # 외부 반출은 암호화만
-devcontrol maintenance worktrees preview -p <id>
-devcontrol project handoff <id>            # main 반영용 명령을 출력만 (merge/push 안 함)
-```
-
-대시보드 `/operations`에서 상태·격리 경고·복구 사고·무결성·백업 생성을 볼 수 있습니다(복원은 CLI 전용).
-
-</details>
-
-## 설정
-
-모든 환경변수는 선택 사항이며 [.env.example](.env.example)에 기본값과 설명이 있습니다.
-기본적으로 현재 디렉터리를 `DEVCONTROL_HOME`으로 사용합니다(`projects/`, `tasks/`, `data/` 위치).
-
-## 보안 참고
-
-- 데몬과 대시보드는 `127.0.0.1`에만 바인딩됩니다.
-- 기본 실행 경계는 **HOST_RESTRICTED이며 보안 샌드박스가 아닙니다.** 모든 Run을 검토하세요.
-  `DELEGATED` 자동화는 자체 테스트를 통과한 ISOLATED(Docker) 환경에서만 실행됩니다.
-- `.env`, `data/`, `backups/`는 커밋하지 마세요(`.gitignore`에 포함됨).
-
-자세히: [docs/security-model.md](docs/security-model.md)
-
-## 개발
-
-```sh
-npm test            # 단위 + 통합 + E2E (Fake Claude, 외부 호출 없음)
-npm run test:ui     # 대시보드 빌드 + Playwright 브라우저 E2E
-npm run test:live   # 실제 Claude Code 사용 (opt-in, 비용 발생)
+npm test             # 단위·통합·E2E 테스트 (Fake Claude, 외부 호출 없음)
+npm run test:ui      # 대시보드 빌드 및 Playwright E2E 테스트
 npm run lint
 npm run typecheck
 npm run format
 ```
 
+실제 Claude Code를 사용하는 `npm run test:live`는 별도의 선택 실행이며 비용이 발생할 수 있습니다.
+
 ### 디렉터리 구조
 
-```
+```text
 src/
-  cli/        Commander 기반 CLI
-  daemon/     HTTP API 서버, SSE, 단일 인스턴스 잠금
-  runner/     Claude 어댑터, 스트림 파서, 프로세스 관리
-  services/   프로젝트 동기화, 작업 import, ExecutionService
-  storage/    SQLite 마이그레이션과 저장소
-  git/        worktree, diff, 보호 경로
-  supervisor/ GPT Supervisor
-  automation/ Supervised Automation
-  reliability/ doctor, 무결성, 복구
-apps/dashboard/  Next.js 대시보드
-projects/        프로젝트 정의 (project.yaml)
-tasks/           작업 명세 (Markdown)
-docs/            설계·운영 문서
-tests/, e2e/     Vitest / Playwright 테스트
+  cli/              CLI 명령
+  daemon/           HTTP API, SSE 및 데몬 관리
+  runner/           Claude 어댑터 및 프로세스 관리
+  services/         프로젝트·작업·실행 관리
+  storage/          SQLite 저장소 및 마이그레이션
+  git/              worktree, diff, 보호 경로
+  supervisor/       GPT 리뷰
+  automation/       프로젝트 계획 자동화
+  reliability/      진단·무결성·복구
+apps/dashboard/     Next.js 웹 대시보드
+projects/           프로젝트 설정
+tasks/              Markdown 작업 명세
+docs/               설계 및 운영 문서
+tests/, e2e/        Vitest / Playwright 테스트
 ```
 
 ## 문서
 
-[아키텍처](docs/architecture.md) · [운영](docs/operations.md) · [보안 모델](docs/security-model.md) ·
-[백업/복원](docs/backup-restore.md) · [문제 해결](docs/troubleshooting.md) ·
-[릴리스 체크리스트](docs/release-checklist.md)
+| 문서 | 내용 |
+| --- | --- |
+| [Architecture](docs/architecture.md) | 전체 시스템 구조와 주요 모듈 |
+| [Security Model](docs/security-model.md) | 실행 경계 및 보안 정책 |
+| [GPT Supervisor](docs/phase3-supervisor.md) | AI 리뷰 및 API 호출 제어 |
+| [Supervised Automation](docs/phase4-automation.md) | 계획 기반 개발 자동화 |
+| [Operations](docs/operations.md) | 설치 이후 운영 및 유지보수 |
+| [Backup & Restore](docs/backup-restore.md) | 백업과 복원 |
+| [Troubleshooting](docs/troubleshooting.md) | 문제 해결 |
+| [Release Checklist](docs/release-checklist.md) | 릴리스 전 검증 항목 |
